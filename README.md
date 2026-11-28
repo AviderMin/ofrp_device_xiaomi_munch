@@ -79,7 +79,7 @@ fastboot flash vendor_boot out/target/product/munch/vendor_boot.img
 >
 > **Android 与 TWRP 不能共存于同一个槽**：ROM 需要它自己的 `boot.img` + `vendor_boot` 一对，TWRP 需要本树的 `boot.img`。实际做法是双槽：一个槽放 Android（ROM 的 boot + vendor_boot），另一个槽放 TWRP（本树 boot；vendor_boot 留 ROM 的或 stock 的都行），用 `fastboot --set-active=a|b` 切换。2026-11-28 实测：a 槽 Android 16（`BP4A.251205.006`，boot_a 为原 ROM 镜像）、b 槽 TWRP（boot sha256 `F954E8B2…080A5CF5`），两个槽的 `vendor_boot` 都是全量 ROM recovery ramdisk，TWRP 正常进 UI 并完成 FBE 解密。
 >
-> **`fastboot boot` 在这台不可靠**：它只加载 `boot.img`、不会替换槽里的 `vendor_boot`；遇到全量 recovery vendor_boot 时 ABL 会退回原 recovery（2026-11-28 实测：屏幕进系统自带 recovery，adb 变 `unauthorized`）。要测试/使用请用 `fastboot flash` 刷到目标槽。
+> **`fastboot boot` 可以用，但必须用带阴影的新镜像**。2026-11-28 复测：`fastboot boot boot_shadow.img` 在当前 a 槽（vendor_boot 为全量 ROM recovery ramdisk）10 秒内进 TWRP，`/data` FBE 解密正常、`hwservicemanager.ready=true`、`vendor.boot-qti` 为空。旧镜像（无阴影）才会卡在第一屏；旧镜像失败时 TWRP 写下的 BCB `boot-recovery` 会让下一次启动落到系统自带 recovery，而新镜像启动后会清掉 BCB，不再跳。`fastboot boot` 只影响本次启动、不写分区；要持久化仍用 `fastboot flash` 刷到目标槽。
 >
 > 历史记录（2026-11-15）：目标槽的 `vendor_boot` 是其他 ROM 的全量 ramdisk 时，只刷 `boot` 曾出现卡启动、USB 不枚举、ABL 把槽标记 `unbootable`。当时的镜像没有 5.11 的阴影覆盖，属于旧构建的现象，不能直接套用到当前产物。
 
@@ -365,7 +365,7 @@ mount vfat /dev/block/bootdevice/by-name/modem${ro.boot.slot_suffix} /firmware r
 - `system/etc/vintf/manifest/boot-service.qti.xml`：`<manifest version="4.0" type="framework">`（空）。hwservicemanager 能解析；且**不要**写 AIDL boot 声明，servicemanager 就不会声明它，TWRP 走 HIDL `boot@1.1` fallback。
 - `system/etc/init/android.hardware.boot-service.qti.recovery.rc`：只有注释，init 不定义 `vendor.boot-qti`，那个注册不上的服务不会启动。
 
-**实测（2026-11-28）**：同一份 `boot.img`（sha256 `F954E8B2…080A5CF5`）在 **b 槽 + stock vendor_boot**、**b 槽 + 全量 ROM vendor_boot**、**a 槽 + 全量 ROM vendor_boot** 三种组合下均正常进 TWRP；b 槽实测 `/data` FBE 解密成功（a 槽验证到 keymaster 4.x 就绪后即还原 ROM boot，未等待解密完成）；`hwservicemanager.ready=true`、`hwservicemanager.disabled` 为空、`init.svc.vendor.boot-qti` 为空、`keystore2` / `boot-hal-1-1` / `health-hal-2-1` 全部 running；`Waited one second` / `hwservicemanager is not supported` 各 0 条。测试后 a 槽已还原为原 ROM boot，b 槽保留 TWRP。
+**实测（2026-11-28）**：同一份 `boot.img`（sha256 `F954E8B2…080A5CF5`）在 **b 槽 + stock vendor_boot**、**b 槽 + 全量 ROM vendor_boot**、**a 槽 + 全量 ROM vendor_boot** 三种组合下均正常进 TWRP；另外 `fastboot boot boot_shadow.img`（不写分区、直接使用当前 a 槽的全量 vendor_boot）也在 10 秒内进 TWRP 并完成 FBE 解密，`Waited one second` / `hwservicemanager is not supported` 各 0 条；b 槽实测 `/data` FBE 解密成功（a 槽验证到 keymaster 4.x 就绪后即还原 ROM boot，未等待解密完成）；`hwservicemanager.ready=true`、`hwservicemanager.disabled` 为空、`init.svc.vendor.boot-qti` 为空、`keystore2` / `boot-hal-1-1` / `health-hal-2-1` 全部 running；`Waited one second` / `hwservicemanager is not supported` 各 0 条。测试后 a 槽已还原为原 ROM boot，b 槽保留 TWRP。
 
 **边界**：阴影只针对「recovery 式」vendor_boot（本机 stock/LineageOS/Axion 都是这种）。如果以后遇到真正的 Android vendor ramdisk（带另一版本内核的 `/vendor/lib/modules`、`/vendor/etc/init` 等），仍建议配 stock vendor_boot；不要在没有验证的情况下假设内核模块的 ABI 兼容。
 
@@ -379,7 +379,7 @@ mount vfat /dev/block/bootdevice/by-name/modem${ro.boot.slot_suffix} /firmware r
 | 设置重启后丢失 / `Unable to find partition for path /mnt/vendor/persist/TWRP` | persist 分区没挂，`TW_PERSIST_DIR` 解析不到分区 | `init.recovery.qcom.rc` `on fs` persist 段 | 已修；历史快照日志里设置从 `/mnt/vendor/persist/TWRP/.twrp_settings` 正常加载 |
 | `/firmware` 挂不上；开机白等一整个超时；qseecomd/TWRP 启动被推迟到 boot 32 s | 等的 `by-name/modem` 不是真实节点（真名 `modem_a`），TWRP 自建的链接来得太晚，且 init action 串行 | `init.recovery.qcom.rc` `on fs` modem 段 + `twrp.flags` `/firmware` 补 `slotselect` | 已修；历史快照日志里 qseecomd 约 2.7 s 启动、`/firmware` 正常挂载 |
 | 只刷 `boot` 后开机卡死、USB 不枚举，ABL 把槽标记 `unbootable` | 目标槽的 `vendor_boot` 是其他 ROM 的完整 Android ramdisk，与 stock-kernel 的 `boot.img` 不配套 | `BoardConfig.mk` Vendor boot 节 + `prebuilt/vendor_boot.img`；刷写时同时刷 `vendor_boot` | 2026-11-15 真机实测：slot B 同时刷入后 YARP 正常启动、FBE 解密成功 |
-| TWRP 卡第一屏；`recovery.log` 停在 `=> Processing /etc/recovery.fstab`；每秒 `Waited one second for android.hardware.boot.IBootControl/default`；`hwservicemanager.disabled=true` | 槽内 `vendor_boot` 是 recovery 式全量 ramdisk，注入 AIDL boot service rc + device VINTF fragment（见 5.11） | 两个阴影文件（`recovery/root/system/etc/vintf/manifest/boot-service.qti.xml` + `recovery/root/system/etc/init/android.hardware.boot-service.qti.recovery.rc`） | 2026-11-28 实测 a/b 槽 + stock/全量 vendor_boot 全部正常进 TWRP；b 槽实测完成 FBE 解密 |
+| TWRP 卡第一屏；`recovery.log` 停在 `=> Processing /etc/recovery.fstab`；每秒 `Waited one second for android.hardware.boot.IBootControl/default`；`hwservicemanager.disabled=true` | 槽内 `vendor_boot` 是 recovery 式全量 ramdisk，注入 AIDL boot service rc + device VINTF fragment（见 5.11） | 两个阴影文件（`recovery/root/system/etc/vintf/manifest/boot-service.qti.xml` + `recovery/root/system/etc/init/android.hardware.boot-service.qti.recovery.rc`） | 2026-11-28 实测 a/b 槽 + stock/全量 vendor_boot 全部正常进 TWRP；b 槽实测完成 FBE 解密；`fastboot boot` 同镜像已验证 |
 | `/usb_otg` 挂载失败，`Size: 0 B`，`request_module fs-auto` | fstype `auto` 在无介质时直达 `mount(2)` | `twrp.flags` `/usb_otg`（auto → vfat） | 已改，需真实 U 盘验证（至今无介质现场） |
 | `fail to load lib : /vendor/lib64/vendor.awa.wavelib.so`，HAL 每 5 s SIGABRT | ramdisk 缺该库 | 新增 `recovery/root/vendor/lib64/vendor.awa.wavelib.so` | 库仍在，消费者已删除（见 5.8） |
 | HAL `RefBase: incStrongRequireStrong()` abort | 旧 HAL 的 Thread 裸指针所有权与 Android 16 libutils 不兼容 | 曾用 `vibrator/ThreadCompat.cpp` + 专用 `LD_PRELOAD` 缓解 | **随 HAL 一并移除**（5.8） |
