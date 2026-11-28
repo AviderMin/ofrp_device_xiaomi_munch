@@ -15,7 +15,7 @@
 
 ## 1. 一句话定位与维护原则
 
-* **只改设备树**（构建时位于 `device/xiaomi/munch`），不改 AOSP 源码，不源码编译内核。
+* 设备配置和构建补丁放在设备树 `device/xiaomi/munch`。构建时按第 3.1 节应用 SAE 兼容补丁，并使用原厂预编译内核。
 * stock 固件里缺的、recovery 又需要的件（预编译 `.so`、固件、VINTF 清单），一律放进 `recovery/root/`，随 recovery ramdisk 打包；不做整目录复制，只补「确实被引用且确实缺失」的文件。
 * 所有手工放入的二进制都必须 `git add`：它们不是编译产物，漏提交会让新克隆出来的构建缺件（`vendor.awa.wavelib.so` 就是这么补进来的）。
 
@@ -51,6 +51,9 @@ repo sync -j8 --force-sync --no-clone-bundle --no-tags
 
 # 设备树放到 device/xiaomi/munch
 git clone https://github.com/AviderMin/yarp_device_xiaomi_munch.git device/xiaomi/munch
+
+# 首次构建时应用 munch 旧内核所需的 SAE 兼容补丁
+git -C external/wpa_supplicant_8 apply "$PWD/device/xiaomi/munch/patches/wpa_supplicant-legacy-nl80211-sae.patch"
 
 export ALLOW_MISSING_DEPENDENCIES=true
 . build/envsetup.sh
