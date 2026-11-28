@@ -119,6 +119,8 @@ TW_INCLUDE_NTFS_3G := true
 TW_INCLUDE_REPACKTOOLS := true
 TW_INCLUDE_RESETPROP := true
 TW_INCLUDE_FASTBOOTD := true
+# YARP Wi-Fi uses the recovery wpa_supplicant and the matching QCA6390 module.
+TW_INCLUDE_WIFI := true
 TW_HAS_EDL_MODE := true
 # fscrypt policy: Android 13 firmware uses fscrypt policy v2. TWRP 16.0's
 # bootable/recovery/libtar/libtar_defaults.go picks v1 only when this is exactly

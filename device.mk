@@ -43,6 +43,11 @@ PRODUCT_PACKAGES += \
     android.hardware.boot@1.1-impl \
     android.hardware.boot@1.1-service
 
+# YARP uses the recovery supplicant's Unix control socket.
+PRODUCT_PACKAGES += \
+    wpa_supplicant_recovery \
+    wpa_cli_recovery
+
 PRODUCT_PACKAGES += \
     otapreopt_script \
     cppreopts.sh \

@@ -15,3 +15,7 @@
 # the TA files are already reachable via the default /firmware/image path; the
 # extra directory below is a belt-and-braces alias.
 firmware_directories /firmware/image/
+
+# The Wi-Fi startup service writes to these nodes to enable IPA and WLAN.
+/dev/ipa                  0660   radio     radio
+/dev/wlan                 0660   wifi      wifi
