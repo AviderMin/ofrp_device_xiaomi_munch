@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Shadow for recovery-style vendor_boot images (LineageOS/AOSP recoveries ship
+    their own recovery ramdisk in vendor_boot, whose /system files land on top of
+    ours only for paths we do not provide).
+
+    The vendor_boot copy declares a *device* manifest fragment at this path.
+    hwservicemanager reads /system/etc/vintf/manifest/ as framework fragments and
+    aborts the whole framework manifest with
+    "Cannot add a device manifest to a framework manifest", then disables itself
+    (hwservicemanager.disabled=true). Every HIDL HAL (boot, health, keymaster)
+    then disappears and keystore2 crash-loops.
+
+    The boot ramdisk is unpacked after the vendor_boot ramdisk, so this file wins.
+    It must stay framework-typed, and it must NOT declare the AIDL
+    android.hardware.boot.IBootControl/default: servicemanager builds its recovery
+    manifest from this same directory (force-typed as device), so declaring it
+    would make TWRP's BootControlClient::WaitForService block forever on a service
+    that cannot register. With no declaration here, TWRP falls back to the HIDL
+    boot@1.1 HAL that this recovery actually ships.
+-->
+<manifest version="4.0" type="framework">
+</manifest>

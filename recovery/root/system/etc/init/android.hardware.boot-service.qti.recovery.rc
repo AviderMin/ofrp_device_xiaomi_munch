@@ -1,0 +1,12 @@
+# Shadow for recovery-style vendor_boot images.
+#
+# Their recovery ramdisk ships this rc, which declares:
+#   service vendor.boot-qti /system/bin/hw/android.hardware.boot-service.qti.recovery
+# That AIDL HAL cannot register here: its SELinux domain (hal_bootctl_default)
+# is denied /dev/block/bootdevice/by-name/misc, and the recovery manifest does not
+# declare the instance. TWRP's BootControlClient::WaitForService() would then block
+# forever in AServiceManager_waitForService(), leaving the splash on screen.
+#
+# The boot ramdisk is unpacked after the vendor_boot ramdisk, so this file wins and
+# replaces the vendor's service definition. Keep it comment-only: init will parse it
+# and define nothing, so the broken AIDL service is never created.
