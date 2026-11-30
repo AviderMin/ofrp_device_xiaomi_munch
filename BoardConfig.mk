@@ -36,18 +36,13 @@ TARGET_KERNEL_ARCH := arm64
 TARGET_KERNEL_HEADER_ARCH := $(TARGET_KERNEL_ARCH)
 BOARD_KERNEL_IMAGE_NAME := Image
 TARGET_PREBUILT_KERNEL := $(DEVICE_PATH)/prebuilt/Image
-# NOTE: do NOT define BOARD_BOOT_HEADER_VERSION here. Setting it (>= 3) makes AOSP
-# set BUILDING_VENDOR_BOOT_IMAGE := true (build/make/core/board_config.mk:521-531),
-# which moves the kernel cmdline out of boot.img (Makefile:1334-1348) and makes
-# TWRP's twrpfastboot=1 (vendor/twrp/config/BoardConfigTWRP.mk:7) land in no image
-# at all. The boot-image header version is only ever taken from here, because
-# build/make/core/ never mentions header_version itself - it goes straight to
-# mkbootimg via BOARD_MKBOOTIMG_ARGS (Makefile:1299/1398).
+# OrangeFox reports this value at runtime. device.mk keeps vendor_boot prebuilt.
+BOARD_BOOT_HEADER_VERSION := 3
 # No device-specific kernel arguments are required here; TWRP appends twrpfastboot=1.
 BOARD_KERNEL_CMDLINE :=
 # TARGET_KERNEL_SOURCE := kernel/xiaomi/munch
 # TARGET_KERNEL_CONFIG := munch_defconfig
-BOARD_MKBOOTIMG_ARGS += --header_version 3
+BOARD_MKBOOTIMG_ARGS += --header_version $(BOARD_BOOT_HEADER_VERSION)
 
 # Vendor boot
 # boot.img carries only the kernel + recovery ramdisk. The vendor_boot partition
@@ -119,8 +114,6 @@ TW_INCLUDE_NTFS_3G := true
 TW_INCLUDE_REPACKTOOLS := true
 TW_INCLUDE_RESETPROP := true
 TW_INCLUDE_FASTBOOTD := true
-# YARP Wi-Fi uses the recovery wpa_supplicant and the matching QCA6390 module.
-TW_INCLUDE_WIFI := true
 TW_HAS_EDL_MODE := true
 # fscrypt policy: Android 13 firmware uses fscrypt policy v2. TWRP 16.0's
 # bootable/recovery/libtar/libtar_defaults.go picks v1 only when this is exactly

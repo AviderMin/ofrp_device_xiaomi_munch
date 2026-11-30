@@ -1,10 +1,10 @@
 # yarp_device_xiaomi_munch
 
-小米 Redmi K40S（代号 **munch**，型号 **22021211RC**，Qualcomm SM8250 / kona）的 **TWRP 16.0 设备树**，把 recovery 资源直接打进 boot 分区（recovery-as-boot）。
+小米 Redmi K40S（代号 **munch**，同平台机型 POCO F4，Qualcomm SM8250 / kona）的 **OrangeFox 16.0 设备树**，采用 recovery-as-boot。
 
-派生自 [TeamWin/android_device_xiaomi_munch](https://github.com/TeamWin/android_device_xiaomi_munch) 与 SebaUbuntu 的 TWRP 设备树生成器骨架，运行在 [TWRP-Test/platform_manifest_twrp_aosp](https://github.com/TWRP-Test/platform_manifest_twrp_aosp) 的 `twrp-16.0` 分支上，工作分支为 `yarp-16`。
+本分支基于 `yarp-16.0`，使用 [OrangeFox 官方 fox_16.0 清单](https://gitlab.com/OrangeFox/Manifest/-/tree/fox_16.0)。OrangeFox 专用变量参考 [munch 的 fox_12.1 设备树](https://github.com/Pranav-Talmale/recovery_device_xiaomi_munch/tree/fox_12.1)。当前清单采用无 WLAN 的构建方案。
 
-本仓库同时是一份**「已经修好的参考实现 + 现场记录」**：FBE 元数据解密、persist 设置保存、`/firmware` 挂载、USB OTG 这几处关键问题的根因、证据和踩坑都写在本文档里，可以直接复用或对照排查。
+文中的 YARP/TWRP 真机记录来自原分支，可作为排查 FBE、`/persist`、`/firmware` 和 USB OTG 的参考。
 
 > **给接手者的三条最短路径**
 > 1. 只想构建刷机 → 看 [第 3 章](#3-构建与刷机) 与 [第 8 章](#8-验证与自检)。
@@ -15,7 +15,7 @@
 
 ## 1. 一句话定位与维护原则
 
-* 设备配置和构建补丁放在设备树 `device/xiaomi/munch`。构建时按第 3.1 节应用 SAE 兼容补丁，并使用原厂预编译内核。
+* 设备树放在 `device/xiaomi/munch`，使用原厂预编译内核。
 * stock 固件里缺的、recovery 又需要的件（预编译 `.so`、固件、VINTF 清单），一律放进 `recovery/root/`，随 recovery ramdisk 打包；不做整目录复制，只补「确实被引用且确实缺失」的文件。
 * 所有手工放入的二进制都必须 `git add`：它们不是编译产物，漏提交会让新克隆出来的构建缺件（`vendor.awa.wavelib.so` 就是这么补进来的）。
 
@@ -46,37 +46,30 @@
 ### 3.1 环境
 
 ```bash
-repo init --depth=1 -u https://github.com/TWRP-Test/platform_manifest_twrp_aosp.git -b twrp-16.0
-repo sync -j8 --force-sync --no-clone-bundle --no-tags
+# 在新的 OrangeFox 源码目录运行
+repo init --depth=1 -u https://gitlab.com/OrangeFox/Manifest.git -b fox_16.0
+repo sync -c -j4 --no-clone-bundle --no-tags
 
-# 设备树放到 device/xiaomi/munch
-git clone https://github.com/AviderMin/yarp_device_xiaomi_munch.git device/xiaomi/munch
+# 将本仓库的 fox_16.0 分支检出到 device/xiaomi/munch
+git clone -b fox_16.0 /path/to/yarp_device_xiaomi_munch device/xiaomi/munch
 
-# 首次构建时应用 munch 旧内核所需的 SAE 兼容补丁
-git -C external/wpa_supplicant_8 apply "$PWD/device/xiaomi/munch/patches/wpa_supplicant-legacy-nl80211-sae.patch"
-
-export ALLOW_MISSING_DEPENDENCIES=true
-. build/envsetup.sh
-lunch twrp_munch
-mka bootimage vendorbootimage
+export FOX_BUILD_DEVICE=munch
+source build/envsetup.sh
+lunch twrp_munch-bp2a-eng
+mka bootimage
 ```
 
-产物：`out/target/product/munch/boot.img`、`out/target/product/munch/vendor_boot.img`。
+产物位于 `out/target/product/munch/`。OrangeFox 打包由 `bootimage` 目标触发，生成 `boot.img` 和带版本号的 OrangeFox 镜像。
 
-> **为什么还要 `vendor_boot.img`**：`boot.img` 里只有内核和 recovery ramdisk；本机 `vendor_boot` 分区还需要配套的 stock munch vendor_boot（vendor ramdisk 仅 2.3 KB，带 stock DTB）。设备树已把 stock `vendor_boot` 作为 `prebuilt/vendor_boot.img` 预置，`mka vendorbootimage` 会把它打成可刷写的 `vendor_boot.img`。
-> 2026-11-15 真机实测：本机 `vendor_boot_b` 被 LineageOS 16 替换成了 19,066,379 B 的完整 Android ramdisk（`ro.build.flavor=lineage_munch-userdebug`），它与 stock-kernel 的 YARP `boot.img` 不配套；只刷 `boot_b` 会卡在启动阶段、USB 不枚举，随后 ABL 把 slot b 标记为 unbootable。只刷 `boot_a` 到 `vendor_boot_a` 保持 stock 的 slot A 时 YARP 可正常启动并完成 FBE 解密。
-
-* lunch 目标来自 `AndroidProducts.mk` 的 `COMMON_LUNCH_CHOICES := twrp_munch-eng`，产品名来自 `twrp_munch.mk` 的 `PRODUCT_NAME := twrp_munch`。
-* `ALLOW_MISSING_DEPENDENCIES=true` 在 `BoardConfig.mk:11` 里也设了一份，避免用最小清单构建时缺件报错。
-
-### 3.2 刷入
+### 3.2 临时启动
 
 ```bash
-fastboot flash boot out/target/product/munch/boot.img
-fastboot flash vendor_boot out/target/product/munch/vendor_boot.img
+fastboot boot out/target/product/munch/boot.img
 ```
 
-本机**没有 recovery 分区**：`device.mk` 的 A/B 节打开 `BOARD_USES_RECOVERY_AS_BOOT := true`，AOSP 因此把 `INSTALLED_RECOVERYIMAGE_TARGET` 置空（`build/make/core/Makefile` 的 recovery-as-boot 分支），**不会**产出 `recovery.img`；TWRP 的 recovery 资源被打进 boot 镜像，所以刷的是 `boot` 分区。
+munch 的 recovery 位于 `boot`。先在当前 ROM 的 `vendor_boot` 上验证临时启动和 FBE 解密。上游安装 ZIP 会用 OrangeFox ramdisk 重打包两个槽的 boot，因此本分支关闭 ZIP 生成与 OrangeFox 的重刷入口。
+
+以下为 YARP/TWRP 的历史真机记录。
 
 > **2026-11-28 起：刷 recovery 不再强制改槽里的 `vendor_boot`**。本树 boot ramdisk 新增了两个阴影文件（见 5.11），会覆盖 recovery 式 vendor_boot（LineageOS/AOSP 系 ROM 把**自己的 recovery ramdisk** 塞进 `vendor_boot`，实测 munch 上是 19.1–19.5 MB，里面是 `system/bin/recovery`、`system/etc/init/*.rc`、`system/etc/vintf/manifest/boot-service.qti.xml`，不是普通 Android vendor ramdisk）注入的 AIDL boot rc 和 device VINTF fragment。因此同一份 `boot.img` 在 **stock vendor_boot** 下、在 **全量 recovery vendor_boot** 下都能进 TWRP；刷 TWRP 时只刷 `boot.img` 即可，`vendor_boot` 可以保留 ROM 自己的，方便之后只回刷 ROM 的 `boot.img` 恢复 Android。
 >
@@ -145,7 +138,7 @@ log/                        调试日志（dmesg.log / logcat.txt / recovery.log
 
 * `device.mk` 打开 `BOARD_USES_RECOVERY_AS_BOOT := true`，并启用 `ENABLE_VIRTUAL_AB := true` / `AB_OTA_UPDATER := true`。
 * boot 镜像头版本走 `BOARD_MKBOOTIMG_ARGS += --header_version 3`（`BoardConfig.mk` 内核段），由 AOSP 直接透传给 `mkbootimg`（`build/make/core/Makefile` 的 mkbootimg 调用点）。
-* ⚠️ **不要在 `BoardConfig.mk` 里定义 `BOARD_BOOT_HEADER_VERSION`**：任何 ≥3 的值都会让 AOSP 置 `BUILDING_VENDOR_BOOT_IMAGE := true`（`build/make/core/board_config.mk` 的对应判定），把内核 cmdline 从 boot.img 挪走，TWRP 的 `twrpfastboot=1`（`vendor/twrp/config/BoardConfigTWRP.mk`）就落不进任何镜像。这条警告在 `BoardConfig.mk` 内核段的 NOTE 注释里有完整说明。
+* OrangeFox 运行时从 `BOARD_BOOT_HEADER_VERSION` 读取并报告镜像头版本。`device.mk` 显式设置 `PRODUCT_BUILD_VENDOR_BOOT_IMAGE := false`，保留预编译的 vendor_boot。
 * 内核走预编译路线：`BOARD_KERNEL_IMAGE_NAME := Image` + `TARGET_PREBUILT_KERNEL := $(DEVICE_PATH)/prebuilt/Image`（`BoardConfig.mk:35-38`），不编译 `kernel/xiaomi/munch`。
 * `BOARD_KERNEL_CMDLINE` 为空，设备特有的 cmdline 由 TWRP 自己追加。
 * `vendor_boot` 是独立的镜像：stock munch 的 vendor ramdisk 只有 `first_stage_ramdisk/fstab.qcom`（压缩后 2,347 B），DTB 1,613,352 B。设备树通过 `BOARD_PREBUILT_VENDOR_BOOTIMAGE := $(DEVICE_PATH)/prebuilt/vendor_boot.img` 和 `BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE := 100663296` 让 `mka vendorbootimage` 输出 stock vendor_boot；详见 3.2 的实测边界。**2026-11-28 起，TWRP 的 boot ramdisk 会阴影覆盖 recovery 式 vendor_boot 的注入文件（5.11），因此刷 TWRP 可以只刷 `boot.img`；`vendor_boot.img` 仍用于从零搭 stock 环境和 ROM 恢复。**
@@ -475,7 +468,7 @@ PY
 | 不要做 | 原因 |
 | --- | --- |
 | 不要把 `ro.build.version.security_patch` / `ro.vendor.build.security_patch` 写进 `system.prop` | 重复 sysprop 会让构建直接报 `error: found duplicate sysprop assignments`（见 5.2） |
-| 不要定义 `BOARD_BOOT_HEADER_VERSION` | ≥3 会让 AOSP 走 vendor_boot 路径，`twrpfastboot=1` 无处安放（见 5.1） |
+| 保持 `BOARD_BOOT_HEADER_VERSION := 3` 和 `PRODUCT_BUILD_VENDOR_BOOT_IMAGE := false` | 让 OrangeFox 识别实际 boot 头版本，并沿用预编译 vendor_boot（见 5.1） |
 | 不要在没验证的情况下改动 patch level / 版本覆盖链 | 上游 AOSP 对 `PLATFORM_SECURITY_PATCH` / `PLATFORM_VERSION_LAST_STABLE` 有 `$(error)` 守卫；本树在 TWRP-16 构建里实测直接赋值生效（见 5.2），但换清单/分支后必须重新全量构建验证属性，别假设守卫行为不变 |
 | 不要删 `recovery/root/{system,vendor}/etc/vintf/manifest*.xml` | TWRP 靠它判定 Keymaster 版本（`GetServiceFromManifest` ← `Process_Keymaster_Version`），删了会回退默认判定 |
 | 不要 `git clean -fdx` | `stock/` 是本地素材且被 ignore；树里大量预编译二进制一旦被清掉无法从仓库恢复 |

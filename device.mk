@@ -16,6 +16,7 @@ PRODUCT_USE_DYNAMIC_PARTITIONS := true
 # A/B
 ENABLE_VIRTUAL_AB := true
 BOARD_USES_RECOVERY_AS_BOOT := true
+PRODUCT_BUILD_VENDOR_BOOT_IMAGE := false
 # BOARD_BUILD_SYSTEM_ROOT_IMAGE := false
 AB_OTA_UPDATER := true
 AB_OTA_PARTITIONS += \
@@ -42,11 +43,6 @@ AB_OTA_POSTINSTALL_CONFIG += \
 PRODUCT_PACKAGES += \
     android.hardware.boot@1.1-impl \
     android.hardware.boot@1.1-service
-
-# YARP uses the recovery supplicant's Unix control socket.
-PRODUCT_PACKAGES += \
-    wpa_supplicant_recovery \
-    wpa_cli_recovery
 
 PRODUCT_PACKAGES += \
     otapreopt_script \

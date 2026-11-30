@@ -22,8 +22,3 @@ recovery/root/vendor/firmware_mnt/image/** binary
 # Same for the recovery vendor executables: qseecomd, keymasterd and the
 # keymaster/gatekeeper HALs under bin/hw have no extension at all.
 recovery/root/vendor/bin/** binary
-
-# QCA6390 helper binaries and split IPA firmware in the recovery ramdisk.
-recovery/root/system/bin/cnss-daemon binary
-recovery/root/system/bin/qrtr-ns binary
-recovery/root/system/etc/firmware/ipa_* binary
