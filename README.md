@@ -69,7 +69,11 @@ mka bootimage
 fastboot boot out/target/product/munch/boot.img
 ```
 
-munch 的 recovery 位于 `boot`。先在当前 ROM 的 `vendor_boot` 上验证临时启动和 FBE 解密。上游安装 ZIP 会用 OrangeFox ramdisk 重打包两个槽的 boot，因此本分支关闭 ZIP 生成与 OrangeFox 的重刷入口。
+munch 的 recovery 位于 `boot`。临时启动可验证当前 ROM 的 `vendor_boot`、触摸和 FBE 解密。
+
+「刷入当前 OrangeFox」和刷完 ROM 后的自动重刷采用上游默认行为。重刷会把 OrangeFox ramdisk 写入两个槽的 boot，替换其中原有的 Android ramdisk。安装 ZIP 生成继续关闭。
+
+FBE 参数按 munch 参考树放在 recovery 自带的 `recovery.fstab`。设备树启用 `TW_SKIP_ADDITIONAL_FSTAB`，避免 ROM fstab 的 F2FS `age_extent_cache` 传给原厂内核，保留硬件包装密钥所需的 `inlinecrypt`。
 
 以下为 YARP/TWRP 的历史真机记录。
 

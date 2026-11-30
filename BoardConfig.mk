@@ -80,6 +80,8 @@ TARGET_RECOVERY_PIXEL_FORMAT := RGBX_8888
 TARGET_USES_MKE2FS := true
 
 # Encryption
+# The stock kernel rejects newer F2FS options from the ROM's fstab.
+TW_SKIP_ADDITIONAL_FSTAB := true
 BOARD_USES_METADATA_PARTITION := true
 BOARD_USES_QCOM_FBE_DECRYPTION := true
 # Far-future patch level + version, observed to take effect in the TWRP-16
