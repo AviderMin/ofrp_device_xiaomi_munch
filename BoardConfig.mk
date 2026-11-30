@@ -7,6 +7,8 @@
 
 DEVICE_PATH := device/xiaomi/munch
 
+include $(DEVICE_PATH)/fox_munch.mk
+
 # For building with minimal manifest
 ALLOW_MISSING_DEPENDENCIES := true
 

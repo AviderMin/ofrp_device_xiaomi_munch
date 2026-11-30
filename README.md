@@ -61,6 +61,8 @@ mka bootimage
 
 产物位于 `out/target/product/munch/`。OrangeFox 打包由 `bootimage` 目标触发，生成 `boot.img` 和带版本号的 OrangeFox 镜像。
 
+`FOX_*` 变量在 `vendorsetup.sh` 导出，`OF_*` 变量在 `fox_munch.mk` 定义，由 `BoardConfig.mk` 加载。
+
 ### 3.2 临时启动
 
 ```bash
