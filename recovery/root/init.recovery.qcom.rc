@@ -26,6 +26,8 @@
 #
 
 on early-init
+    # ROM vendor_boot can inject a device manifest that disables hwservicemanager.
+    rm /system/etc/vintf/manifest/boot-service.qti.xml
     # Bind the ramdisk's vendor libraries where TWRP's later mount of the real
     # vendor partition over /vendor cannot shadow them (taro pattern). The
     # security services below search /vendor_lib64 first.
@@ -69,21 +71,6 @@ on fs
     wait /dev/block/bootdevice/by-name/modem${ro.boot.slot_suffix} 60
     mkdir /firmware 0755 root root
     mount vfat /dev/block/bootdevice/by-name/modem${ro.boot.slot_suffix} /firmware ro shortname=lower
-
-    # TWRP stores its settings in TW_PERSIST_DIR, /mnt/vendor/persist/TWRP
-    # (bootable/recovery/variables.h). TWRP unmounts the mount points it
-    # manages while starting up and resolves a partition from the root path
-    # segment alone, so it cannot hold /mnt/vendor/persist itself. Mount the
-    # real partition at /persist (the path TWRP knows from twrp.flags) and
-    # bind /mnt/vendor/persist onto it. The bind is created here in 'on fs',
-    # long before the TWRP process starts, and it is not one of TWRP's own
-    # mounts, so Is_Mounted_By_Path() reports it as mounted and TWRP leaves
-    # it alone. Same construct as upstream sm8750 (aaa74ed).
-    mkdir /mnt/vendor 0775 shell system
-    mkdir /mnt/vendor/persist 0775 shell system
-    wait /dev/block/bootdevice/by-name/persist 10
-    mount ext4 /dev/block/bootdevice/by-name/persist /persist noatime nosuid nodev barrier=1
-    mount none /persist /mnt/vendor/persist bind
 
     chmod 0660 /dev/qseecom
     chown system drmrpc /dev/qseecom
@@ -153,6 +140,17 @@ on property:hwservicemanager.ready=true && property:vendor.sys.listeners.registe
 
 on post-fs
     start boot-hal-1-1
+
+on property:hwservicemanager.ready=true
+    start munch-recovery-vibrator
+
+service munch-recovery-vibrator /system/bin/munch-recovery-vibrator
+    class hal
+    user root
+    group root
+    disabled
+    oneshot
+    seclabel u:r:recovery:s0
 
 on boot
     start health-hal-2-1

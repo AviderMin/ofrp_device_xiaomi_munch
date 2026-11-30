@@ -73,7 +73,13 @@ munch 的 recovery 位于 `boot`。临时启动可验证当前 ROM 的 `vendor_b
 
 「刷入当前 OrangeFox」和刷完 ROM 后的自动重刷采用上游默认行为。重刷会把 OrangeFox ramdisk 写入两个槽的 boot，替换其中原有的 Android ramdisk。安装 ZIP 生成继续关闭。
 
+OrangeFox 会在启动时删除 ROM 注入的 `boot-service.qti.xml`。设备树提前在 `early-init` 清理该文件，并从本树 ramdisk 移除旧的同名覆盖文件，以免重刷时的 cpio 清单引用已删除的路径。
+
 FBE 参数按 munch 参考树放在 recovery 自带的 `recovery.fstab`。设备树启用 `TW_SKIP_ADDITIONAL_FSTAB`，避免 ROM fstab 的 F2FS `age_extent_cache` 传给原厂内核，保留硬件包装密钥所需的 `inlinecrypt`。
+
+OrangeFox 通过自己的分区表挂载 `/persist`，设置保存在 `/persist/Fox/.foxs`。这样设置写入不会受 `/data` 上的 F2FS checkpoint 回滚影响。主题等文件仍使用 `/sdcard/Fox`。下文的提前挂载和 bind 是 YARP/TWRP 的历史方案。
+
+OrangeFox 的按键、键盘和操作振动通过 HIDL 1.2 服务调用原厂内核的 Awinic 驱动。驱动负责定时停止。
 
 以下为 YARP/TWRP 的历史真机记录。
 
@@ -133,7 +139,7 @@ log/                        调试日志（dmesg.log / logcat.txt / recovery.log
 | `recovery/root/system/etc/twrp.flags` | `/firmware` / `/persist` / `/usb_otg` / `/data` 各表项 | 对应挂载点行 |
 | `recovery/root/system/etc/recovery.fstab` | userdata 的 FBE metadata 参数、metadata、modem | 对应挂载点行 |
 | `recovery/root/vendor/etc/ueventd.rc` | `firmware_directories /firmware/image/` | 文件仅此一条规则 |
-| `recovery/root/system/etc/vintf/manifest/boot-service.qti.xml` | 阴影：覆盖 recovery 式 vendor_boot 的 device VINTF fragment，防止 hwservicemanager 自禁 | 文件本身（见 5.11） |
+| `recovery/root/init.recovery.qcom.rc` 的 `early-init` | 在 hwservicemanager 启动前清理 vendor_boot 注入的 `boot-service.qti.xml` | 见 3.2 |
 | `recovery/root/system/etc/init/android.hardware.boot-service.qti.recovery.rc` | 阴影：覆盖 vendor_boot 注入的 AIDL boot service 声明，防止 TWRP 永久等待 | 文件本身（见 5.11） |
 
 ---
@@ -423,7 +429,7 @@ adb shell service list | grep -E 'keymaster|gatekeeper'  # 期望两个 HIDL 服
 adb shell getprop hwservicemanager.ready                 # 期望 true
 adb shell getprop hwservicemanager.disabled              # 期望空
 adb shell getprop init.svc.vendor.boot-qti               # 期望空（AIDL boot 未被 vendor_boot 注入）
-adb shell head -2 /system/etc/vintf/manifest/boot-service.qti.xml                 # 期望本树的 framework 阴影
+adb shell test ! -e /system/etc/vintf/manifest/boot-service.qti.xml              # OrangeFox 启动后应已清理
 adb shell head -1 /system/etc/init/android.hardware.boot-service.qti.recovery.rc  # 期望只有注释
 ```
 
@@ -484,7 +490,7 @@ PY
 | 不要在 `on fs` 里等非 slotselect 的裸节点名 | 见 5.5：`by-name/modem` 是 TWRP 事后创建的，等它只会白等并把整条 init 链堵死 |
 | 不要把 Android 和 TWRP 放在同一个槽 | recovery-as-boot 下同一槽的 boot 只能有一个：ROM 需要它自己的 `boot` + `vendor_boot` 对，TWRP 需要本树 `boot`。用双槽，`fastboot --set-active=a|b` 切换（见 3.2、5.11） |
 | 不要删两个 vendor_boot 阴影文件 | 删了会在配全量 recovery vendor_boot 的槽上卡第一屏：AIDL boot service 与 device VINTF fragment 会重新注入（见 5.11） |
-| 不要在 `boot-service.qti.xml` 阴影里声明 AIDL `android.hardware.boot.IBootControl/default` | servicemanager 的 recovery manifest 会把 `/system/etc/vintf` 强制按 device 解析；一旦声明，TWRP 会永久等这个注册不上的服务（见 5.11） |
+| 在 `early-init` 清理 `boot-service.qti.xml` | 避免 ROM 注入的 AIDL boot 声明阻塞 recovery，也避免 OrangeFox 重刷清单引用该文件（见 3.2） |
 | 新增 `.so` / 固件 / HAL 二进制后不要忘记 `git add` | 它们不是编译产物，漏提交会让新克隆的构建缺件 |
 
 ---

@@ -59,10 +59,13 @@ PRODUCT_PACKAGES += \
 
 # Recovery libs
 TARGET_RECOVERY_DEVICE_MODULES += \
-    libion
+    libion \
+    munch-recovery-vibrator
 
 RECOVERY_LIBRARY_SOURCE_FILES += \
     $(TARGET_OUT_SHARED_LIBRARIES)/libion.so
+
+RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_EXECUTABLES)/munch-recovery-vibrator
 
 # Crypto
 TW_INCLUDE_CRYPTO := true

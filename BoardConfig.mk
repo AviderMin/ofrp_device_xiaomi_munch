@@ -31,6 +31,7 @@ TARGET_OTA_ASSERT_DEVICE := munch
 
 # Platform
 TARGET_BOARD_PLATFORM := kona
+PRODUCT_PLATFORM := $(TARGET_BOARD_PLATFORM)
 TARGET_BOARD_PLATFORM_GPU := qcom-adreno650
 
 # Kernel
@@ -78,6 +79,8 @@ BOARD_QTI_DYNAMIC_PARTITIONS_PARTITION_LIST := system system_ext product vendor 
 # Recovery
 TARGET_RECOVERY_PIXEL_FORMAT := RGBX_8888
 TARGET_USES_MKE2FS := true
+# Drop the old shadow from incremental builds before OrangeFox lists ramdisk files.
+BOARD_RECOVERY_IMAGE_PREPARE += rm -f "$(TARGET_RECOVERY_ROOT_OUT)/system/etc/vintf/manifest/boot-service.qti.xml"
 
 # Encryption
 # The stock kernel rejects newer F2FS options from the ROM's fstab.
@@ -119,6 +122,7 @@ TW_INCLUDE_REPACKTOOLS := true
 TW_INCLUDE_RESETPROP := true
 TW_INCLUDE_FASTBOOTD := true
 TW_HAS_EDL_MODE := true
+TW_SUPPORT_INPUT_1_2_HAPTICS := true
 # fscrypt policy: Android 13 firmware uses fscrypt policy v2. TWRP 16.0's
 # bootable/recovery/libtar/libtar_defaults.go picks v1 only when this is exactly
 # "1"; any other value (incl. 2) selects v2, i.e. 2 == default == what we want.
