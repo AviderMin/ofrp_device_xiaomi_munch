@@ -1,225 +1,258 @@
-# yarp_device_xiaomi_munch
+# OrangeFox Recovery 16.0 设备树（Xiaomi Redmi K40S / munch）
+面向接手者的项目说明，当前分支为 **fox_16.0_wifi**。本文按当前工作树的实际文件编写，重点解释「现在是什么」「为什么这样设计」「怎么构建、验证和排障」。文中的设备和构建结论均注明依据；没有实测依据的地方会写明「以实际构建/设备为准」。
 
-小米 Redmi K40S（代号 **munch**，同平台机型 POCO F4，Qualcomm SM8250 / kona）的 **OrangeFox 16.0 设备树**，采用 recovery-as-boot。
+## 1. 项目简介
+本仓库是小米 **Redmi K40S**（代号 **munch**，型号 **22021211RC**；同平台机型 **POCO F4**）的 **OrangeFox Recovery 16.0 设备树**。设备采用 Qualcomm **SM8250 / kona** 平台，recovery 放在 **boot 分区**（recovery-as-boot），分区方案为 **A/B + 动态分区**。
 
-本分支以设备树 `fox_16.0` 为基础，在 [OrangeFox 官方 fox_16.0 清单](https://gitlab.com/OrangeFox/Manifest/-/tree/fox_16.0) 上通过局部清单使用上游 `fox_16.0_wifidev` Recovery。
+`fox_16.0_wifi` 分支以设备树 `fox_16.0` 为基础，通过局部清单 `fox_16.0_wifi.xml` 把 `bootable/Recovery` 扩展到 OrangeFox 上游 **`fox_16.0_wifidev`** 分支，从而使用带 WLAN 页面的 Recovery。WLAN 相关适配集中在本设备树：
 
-文中的 YARP/TWRP 真机记录来自原分支，可作为排查 FBE、`/persist`、`/firmware` 和 USB OTG 的参考。
+- QCA6390 内核驱动、固件与配置文件；
+- CNSS / QRTR / IPA 组件；
+- `wpa_supplicant` 的 init 服务与 `wpa_cli` wrapper；
+- DHCP 所需的 `libnetutils.so` 等 recovery 库。
 
-> **给接手者的三条最短路径**
-> 1. 只想构建刷机 → 看 [第 3 章](#3-构建与刷机) 与 [第 8 章](#8-验证与自检)。
-> 2. 想知道「为什么这么改」→ 看 [第 5 章](#5-关键技术实现) 与 [第 6 章](#6-修复索引症状--根因--落点)。
-> 3. 想动手改 → 先读 [第 9 章 红线](#9-维护红线不要踩的坑)，那里每一条都是构建失败或变砖级别的事故总结。
+> **重要口径**：本分支的 supplicant 使用**未修改的 AOSP `wpa_supplicant_8`**，**没有 WPA3 兼容补丁**。WPA3 SAE 能力来自标准 supplicant 配置（`pmf=1`、`sae_pwe=2`），并已在真机上验证过关联与 DHCP，详见第 6 章。
 
----
+### 1.1 维护原则
+1. **只补缺失件**：stock 固件里没有、recovery 又确实需要的文件（预编译 `.so`、固件、VINTF 清单、HAL 二进制等）放进 `recovery/root/`，随 recovery ramdisk 打包；不做整目录复制。
+2. **预编译二进制必须入库**：`recovery/root/` 下的 blob 不是编译产物，新增后必须 `git add`，否则新克隆的构建会缺件。
+3. **先验证再下结论**：涉及 patch level、内核、vendor_boot、槽位组合的改动，必须重新构建并在真机上验证；不要把历史日志当成当前 HEAD 的保证。
 
-## 1. 一句话定位与维护原则
-
-* 设备树放在 `device/xiaomi/munch`，使用原厂预编译内核。
-* stock 固件里缺的、recovery 又需要的件（预编译 `.so`、固件、VINTF 清单），一律放进 `recovery/root/`，随 recovery ramdisk 打包；不做整目录复制，只补「确实被引用且确实缺失」的文件。
-* 所有手工放入的二进制都必须 `git add`：它们不是编译产物，漏提交会让新克隆出来的构建缺件（`vendor.awa.wavelib.so` 就是这么补进来的）。
-
----
-
-## 2. 设备信息（已按仓库与 stock 转储核对）
-
+## 2. 设备与分支信息
 | 项目 | 值 | 依据 |
 | --- | --- | --- |
-| 设备代号 / 型号 | `munch` / `22021211RC`（Redmi K40S） | `twrp_munch.mk` |
-| SoC / GPU | Qualcomm SM8250 (kona) / Adreno 650 | `BoardConfig.mk` 的 `TARGET_BOARD_PLATFORM` / `_GPU` |
-| 出厂 API | 31（`PRODUCT_SHIPPING_API_LEVEL`） | `device.mk:11` |
-| stock 固件基线 | Android 13 / `RKQ1.211001.001`，增量版本 `V816.0.15.0.ULMCNXM`，fingerprint `Redmi/munch/munch:13/RKQ1.211001.001/V816.0.15.0.ULMCNXM:user/release-keys` | `stock/vendor/build.prop` |
-| stock vendor 安全补丁 | `ro.vendor.build.security_patch=2025-03-01` | `stock/vendor/build.prop` |
-| 分区方案 | A/B + 动态分区（`qti_dynamic_partitions`，super = 9126805504 B） | `BoardConfig.mk` |
-| **recovery 位置** | **在 boot 分区里**（recovery-as-boot，本机没有独立 recovery 分区） | `device.mk:18` |
-| boot 分区大小 | 201326592 B（192 MiB） | `BoardConfig.mk` |
-| 内核 | `prebuilt/Image`（50628624 B），**预编译，不参与构建**；内核版本串 `Linux version 4.19.157-perf-ge7d64d2c1baa`，Xiaomi `pangu-build-component` 构建，clang 10.0.7 | `prebuilt/Image` 内嵌字符串 |
-| 加密方式 | FBE，metadata encryption（fscrypt policy v2 + wrapped key） | `recovery.fstab:53`、`twrp.flags:31-32` |
-| TWRP 版本串 | `TW_DEVICE_VERSION := AviderMin`；`TW_MAIN_VERSION_STR` 由上游 `vendor/twrp` 提供（本机不固定 3.7.1，以实际构建为准） | `BoardConfig.mk` |
+| 设备代号 / 型号 | `munch` / `22021211RC`（Redmi K40S；同平台 POCO F4） | `twrp_munch.mk` |
+| SoC / GPU | Qualcomm SM8250（kona）/ Adreno 650 | `BoardConfig.mk` |
+| 出厂 API | 31（`PRODUCT_SHIPPING_API_LEVEL := 31`） | `device.mk` |
+| 分区方案 | A/B + 动态分区（`qti_dynamic_partitions`） | `BoardConfig.mk` / `device.mk` |
+| recovery 位置 | **boot 分区**（recovery-as-boot，无独立 recovery 分区） | `device.mk` 的 `BOARD_USES_RECOVERY_AS_BOOT := true` |
+| boot 分区大小 | `201326592` B（192 MiB） | `BoardConfig.mk` |
+| 内核 | 预编译 `prebuilt/Image`，**50628624 B**，不参与源码编译 | `BoardConfig.mk` / 文件本身 |
+| 内核版本串 | `4.19.157-perf-ge7d64d2c1baa` | `prebuilt/Image` 内嵌字符串 |
+| 加密方式 | FBE（metadata encryption，fscrypt policy v2 + wrapped key） | `recovery.fstab` / `device.mk` |
+| 设备树分支 | `fox_16.0_wifi` | Git 分支 |
+| Recovery 来源 | OrangeFox `fox_16.0` 清单 + 局部清单扩展 `bootable/Recovery` 到 `fox_16.0_wifidev` | `fox_16.0_wifi.xml` |
+| supplicant | 未修改的 AOSP `wpa_supplicant_8`，无 WPA3 兼容补丁 | 分支设计口径 |
 
-> ⚠️ **口径修正**：更早的 README 写内核是 `4.19.325-NijikaX-v2.9（KernelSU）`——那是 `437487f` 之前入库的旧 `prebuilt/Image`（47218712 B，版本串 `4.19.325-NijikaX-v2.9.2 (Nijika@AviderMin)`）。当前 `prebuilt/Image`（437487f 起，50628624 B）的版本串是 `4.19.157-perf-ge7d64d2c1baa`（Xiaomi `pangu-build-component` 构建，clang 10.0.7），镜像里搜不到 `NijikaX` / `KernelSU` / `sukisu` 任何标记。请以实测为准；若要换内核，换的就是 `prebuilt/Image` 这一个文件，且必须重做 8.3 的触摸固件校验。
+### 2.1 关键构建参数
+| 参数 | 值 | 说明 |
+| --- | --- | --- |
+| `TARGET_BOARD_PLATFORM` | `kona` | Qualcomm SM8250 平台名 |
+| `BOARD_BOOT_HEADER_VERSION` | `3` | recovery-as-boot 使用的 boot 镜像头版本 |
+| `BOARD_BOOTIMAGE_PARTITION_SIZE` | `201326592` B | boot 分区大小 |
+| `BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE` | `100663296` B | vendor_boot 分区大小 |
+| `prebuilt/vendor_boot.img` | `1622016` B | stock munch vendor_boot 基线 |
+| `BOARD_SUPER_PARTITION_SIZE` | `9126805504` B | 动态分区 super 大小 |
+| `PLATFORM_VERSION` | `99.87.36` | 仅用于生成 recovery 构建属性，不代表真实系统版本 |
+| `PLATFORM_SECURITY_PATCH` / `VENDOR_SECURITY_PATCH` | `2099-12-31` | FBE metadata 解密所需的构建期 patch level 覆盖 |
 
----
+### 2.2 分支关系
+`fox_16.0_wifi` = OrangeFox `fox_16.0` 清单 + 局部清单把 `bootable/Recovery` 指向 `fox_16.0_wifidev`。设备树自身仍负责板级配置、分区表、init 服务、WLAN 组件和 ramdisk 覆盖层；上游分支升级后需重新构建并复测 WLAN 页面。
 
-## 3. 构建与刷机
+## 3. 功能特性
+| 功能 | 状态 / 说明 |
+| --- | --- |
+| OrangeFox Recovery 16.0 界面 | `TW_THEME := portrait_hdpi`，120 Hz 帧率，支持多语言 |
+| recovery-as-boot | recovery ramdisk 打包进 `boot.img`，与 Android 的 boot 互斥占用同一槽位 |
+| A/B + 动态分区 | 支持 `slotselect`、`fastbootd`、virtual A/B OTA 相关配置 |
+| FBE metadata 解密 | `TW_INCLUDE_CRYPTO`、`TW_INCLUDE_CRYPTO_FBE`、`TW_INCLUDE_FBE_METADATA_DECRYPT` 全开 |
+| QTI 安全服务 | qseecomd、keymaster 4.0、gatekeeper 1.0 由 recovery init 自行声明 |
+| WLAN（QCA6390） | OrangeFox WLAN 页面按需启动；WPA3 SAE 已实测可关联并取得 DHCP 地址；WPA2 走标准 supplicant 路径，未单独在本次验证 |
+| MTP / ADB / fastbootd | USB gadget 配置见 `init.recovery.usb.rc`；MTP 在 Windows 可访问 Internal Storage |
+| USB OTG | `twrp.flags` 中固定 `vfat`，避免无介质时请求不存在的 `fs-auto` 模块；插盘场景仍建议实测 |
+| 触摸 | FocalTech 固件随 ramdisk 提供，`postrecoveryboot.sh` 在主界面前等待固件任务（最多 20 秒） |
+| 振动 | 自带 `munch-recovery-vibrator` HIDL 1.2 服务，通过 Awinic `awinic_haptic` sysfs 提供基础点击振动 |
+| 备份 / 分区工具 | 快速备份列表 `/boot;/data;`，启用分区工具与 `dmctl` |
+| 设置持久化 | OrangeFox 设置根目录设为 `/persist`，避免受 `/data` 的 F2FS checkpoint 回滚影响 |
 
-### 3.1 环境
+> **FDE 不支持**：TWRP/OrangeFox 16.0 的 FDE 解密路线未纳入本树，本设备树只保留 FBE。若遇到 FDE 设备或旧固件，请先确认上游支持情况，不要套用本文的 FBE 结论。
 
+## 4. 快速开始
+### 4.1 环境要求
+- Linux x86_64 构建机（Ubuntu 20.04/22.04 或同等环境），满足 AOSP/OrangeFox 16.0 的常规依赖；
+- 已安装 `repo`、Git、Python、JDK、常见编译工具链；
+- 充足的磁盘空间（源码树 + `out/` 通常需要数百 GB，按实际源码大小准备）；
+- 设备端使用对应版本的 `fastboot` / `adb`。
+
+### 4.2 获取源码并构建
 ```bash
-# 在新的 OrangeFox 源码目录运行
+# 1. 初始化 OrangeFox 16.0 清单
 repo init --depth=1 -u https://gitlab.com/OrangeFox/Manifest.git -b fox_16.0
-git clone -b fox_16.0_wifi /path/to/ofrp_device_xiaomi_munch device/xiaomi/munch
+# 2. 克隆本设备树到 device/xiaomi/munch
+git clone -b fox_16.0_wifi <仓库地址> device/xiaomi/munch
+# 3. 安装局部清单，让 bootable/Recovery 使用 fox_16.0_wifidev
 mkdir -p .repo/local_manifests
 cp device/xiaomi/munch/fox_16.0_wifi.xml .repo/local_manifests/
+# 4. 同步源码
 repo sync -c -j4 --no-clone-bundle --no-tags
-
+# 5. 构建
 export FOX_BUILD_DEVICE=munch
 source build/envsetup.sh
 lunch twrp_munch-bp2a-eng
 mka bootimage
 ```
 
-产物位于 `out/target/product/munch/`。OrangeFox 打包由 `bootimage` 目标触发，生成 `boot.img`、带版本号的 OrangeFox IMG 和安装 ZIP。
+产物位于 `out/target/product/munch/`。`mka bootimage` 保证生成 `boot.img`；`vendor_boot.img` 需另行执行 `mka vendorbootimage` 才会出现在 `out/target/product/munch/`，否则请使用 `prebuilt/vendor_boot.img`。OrangeFox 的打包流程还可能生成带版本号的 IMG 和安装 ZIP（是否生成、文件名以实际构建配置为准）。
 
-`FOX_*` 变量在 `vendorsetup.sh` 导出，`OF_*` 变量在 `fox_munch.mk` 定义，由 `BoardConfig.mk` 加载。
+`FOX_*` 变量在 `vendorsetup.sh` 中按 `FOX_BUILD_DEVICE=munch` 导出，`OF_*` 变量在 `fox_munch.mk` 中定义并由 `BoardConfig.mk` 加载。修改这些变量后需要重新 `source build/envsetup.sh` 并重新 lunch。
 
-WLAN 从 OrangeFox 的 WLAN 页面按需启动。QCA6390 驱动、IPA 和 CNSS 组件沿用本仓库 `twrp_16.0` 分支，supplicant 使用上游原版。临时启动后可检查 WLAN 扫描、连接和 DHCP，驱动启动日志在 `/tmp/wifi-start.log`。设备树先等待 QCA6390 注册 `wlan0`，再启动 supplicant。首次扫描若走 `wpa_cli` 回退路径，会短暂等待控制 socket。
-
-### 3.2 临时启动
-
+### 4.3 临时启动（不写分区）
 ```bash
 fastboot boot out/target/product/munch/boot.img
 ```
 
-munch 的 recovery 位于 `boot`。临时启动可验证当前 ROM 的 `vendor_boot`、触摸和 FBE 解密。
+`fastboot boot` 只影响本次启动，不写入任何分区。它仍会使用设备**当前槽位**的 `vendor_boot`，因此适合先验证当前 ROM 的 `vendor_boot`、触摸和 FBE 解密是否符合预期。
 
-「刷入当前 OrangeFox」和刷完 ROM 后的自动重刷采用上游默认行为。重刷会把 OrangeFox ramdisk 写入两个槽的 boot，替换其中原有的 Android ramdisk。安装 ZIP 默认随 IMG 生成。ZIP 安装器也会重打包两个槽的 boot。
+> 在未验证的 vendor_boot 组合上，`fastboot boot` 也可能卡在第一屏。建议先在已知可启动的组合上验证，再决定是否 `fastboot flash`。如果设备卡住，长按电源键重启进入 bootloader，不要在不了解槽位状态时盲目刷写。
 
-OrangeFox 会在启动时删除 ROM 注入的 `boot-service.qti.xml`。设备树提前在 `early-init` 清理该文件，并从本树 ramdisk 移除旧的同名覆盖文件，以免重刷时的 cpio 清单引用已删除的路径。
-
-FBE 参数按 munch 参考树放在 recovery 自带的 `recovery.fstab`。设备树启用 `TW_SKIP_ADDITIONAL_FSTAB`，避免 ROM fstab 的 F2FS `age_extent_cache` 传给原厂内核，保留硬件包装密钥所需的 `inlinecrypt`。
-
-OrangeFox 通过自己的分区表挂载 `/persist`，设置保存在 `/persist/Fox/.foxs`。这样设置写入不会受 `/data` 上的 F2FS checkpoint 回滚影响。主题等文件仍使用 `/sdcard/Fox`。下文的提前挂载和 bind 是 YARP/TWRP 的历史方案。
-
-OrangeFox 的按键、键盘和操作振动通过 HIDL 1.2 服务调用原厂内核的 Awinic 驱动。驱动负责定时停止。
-
-以下为 YARP/TWRP 的历史真机记录。
-
-> **2026-11-28 起：刷 recovery 不再强制改槽里的 `vendor_boot`**。本树 boot ramdisk 新增了两个阴影文件（见 5.11），会覆盖 recovery 式 vendor_boot（LineageOS/AOSP 系 ROM 把**自己的 recovery ramdisk** 塞进 `vendor_boot`，实测 munch 上是 19.1–19.5 MB，里面是 `system/bin/recovery`、`system/etc/init/*.rc`、`system/etc/vintf/manifest/boot-service.qti.xml`，不是普通 Android vendor ramdisk）注入的 AIDL boot rc 和 device VINTF fragment。因此同一份 `boot.img` 在 **stock vendor_boot** 下、在 **全量 recovery vendor_boot** 下都能进 TWRP；刷 TWRP 时只刷 `boot.img` 即可，`vendor_boot` 可以保留 ROM 自己的，方便之后只回刷 ROM 的 `boot.img` 恢复 Android。
->
-> **Android 与 TWRP 不能共存于同一个槽**：ROM 需要它自己的 `boot.img` + `vendor_boot` 一对，TWRP 需要本树的 `boot.img`。实际做法是双槽：一个槽放 Android（ROM 的 boot + vendor_boot），另一个槽放 TWRP（本树 boot；vendor_boot 留 ROM 的或 stock 的都行），用 `fastboot --set-active=a|b` 切换。2026-11-28 实测：a 槽 Android 16（`BP4A.251205.006`，boot_a 为原 ROM 镜像）、b 槽 TWRP（boot sha256 `F954E8B2…080A5CF5`），两个槽的 `vendor_boot` 都是全量 ROM recovery ramdisk，TWRP 正常进 UI 并完成 FBE 解密。
->
-> **`fastboot boot` 可以用，但必须用带阴影的新镜像**。2026-11-28 复测：`fastboot boot boot_shadow.img` 在当前 a 槽（vendor_boot 为全量 ROM recovery ramdisk）10 秒内进 TWRP，`/data` FBE 解密正常、`hwservicemanager.ready=true`、`vendor.boot-qti` 为空。旧镜像（无阴影）才会卡在第一屏；旧镜像失败时 TWRP 写下的 BCB `boot-recovery` 会让下一次启动落到系统自带 recovery，而新镜像启动后会清掉 BCB，不再跳。`fastboot boot` 只影响本次启动、不写分区；要持久化仍用 `fastboot flash` 刷到目标槽。
->
-> 历史记录（2026-11-15）：目标槽的 `vendor_boot` 是其他 ROM 的全量 ramdisk 时，只刷 `boot` 曾出现卡启动、USB 不枚举、ABL 把槽标记 `unbootable`。当时的镜像没有 5.11 的阴影覆盖，属于旧构建的现象，不能直接套用到当前产物。
-
-> 从别的 recovery 切过来时注意 A/B 槽位：`fastboot --set-active=a|b` 要与刷入的槽位一致。2026-11-15 实测 active slot 是 `_b`，2026-11-28 复测为 `_a`；把镜像刷到非当前槽不影响另一个槽里的 Android。
-
----
-
-## 4. 仓库结构
-
-```
-BoardConfig.mk              板级配置：架构、预编译内核、分区、mkbootimg、加密、TWRP 变量
-device.mk                   产品配置：API 级别、A/B、动态分区、boot HAL、加密开关、PLATFORM_VERSION
-twrp_munch.mk               lunch 目标 twrp_munch（继承 base / core_64_bit_only / virtual_ab_ota）
-AndroidProducts.mk          注册 PRODUCT_MAKEFILES 与 COMMON_LUNCH_CHOICES
-Android.mk                  子目录 makefile 入口
-system.prop                 ro.adb.secure=0 / ro.boot.dynamic_partitions / gatekeeper.disable_spu
-prebuilt/Image              预编译内核（TARGET_PREBUILT_KERNEL 指向这里）
-prebuilt/vendor_boot.img    stock munch vendor_boot 原始镜像（1,622,016 B；构建时 avbtool 补到 96 MiB 分区）
-recovery/root/              recovery ramdisk 覆盖层（被原样打包进 ramdisk），共 76 个文件
-├── init.recovery.qcom.rc       核心 init rc：挂载链、QTI 安全服务、属性门
-├── init.recovery.usb.rc        USB gadget / adb / fastbootd / MTP（98 行）
-├── system/etc/
-│   ├── recovery.fstab          分区表（含 userdata 的 FBE metadata 参数、metadata、modem）
-│   ├── twrp.flags              TWRP 自己的分区表（/firmware /persist /usb_otg /modem 等）
-│   ├── vintf/manifest.xml      TWRP 判定 Keymaster 版本用，勿删
-│   ├── event-log-tags          日志 tag 定义
-│   └── task_profiles.json      cgroup v1 格式的 task profile（见 5.10）
-└── vendor/
-    ├── bin/qseecomd                        QSEECom 守护进程
-    ├── bin/keymasterd                      vendor keymasterd（保持 TA 常驻）
-    ├── bin/hw/                             keymaster@4.0 / gatekeeper@1.0 预编译 HAL
-    ├── etc/ueventd.rc                      ueventd 实际生效的设备树入口（10 行，见 5.10）
-    ├── etc/vintf/manifest.xml              vendor VINTF 清单，勿删
-    ├── firmware/aw8697_haptic.bin          内核触感 ram firmware（3622 B，与 stock 逐字节相同）
-    ├── firmware/focaltech_ts_fw.bin        触摸固件（113092 B，见 5.6）
-    ├── firmware_mnt/image/                 keymaster / keymaster64 / sp_keymaster 共 27 个 MBN 分段
-    └── lib64/                              QTI 安全库 + vendor.awa.wavelib.so + display.config
-stock/                      本地官方固件转储（9.33 GB / 10534 个文件，.gitignore 忽略，非交付内容）
-log/                        调试日志（dmesg.log / logcat.txt / recovery.log，.gitignore 忽略）
+### 4.4 刷入（持久写入）
+```bash
+# 查看当前槽位
+fastboot getvar current-slot
+# 只刷 boot（recovery-as-boot 的核心操作）
+fastboot flash boot out/target/product/munch/boot.img
+# 如需要干净的 stock vendor_boot 基线，再刷预编译镜像
+fastboot flash vendor_boot prebuilt/vendor_boot.img
 ```
 
-### 4.1 关键文件速查
+刷入时的硬性边界：
 
-| 文件 | 作用 | 定位（变量 / 节名） |
+1. **A/B 槽位**：`fastboot flash boot` 默认写入当前活动槽；如果要刷到另一个槽，先 `fastboot --set-active=a` 或 `fastboot --set-active=b`，并确认目标槽与恢复 Android 时使用的槽位一致。
+2. **recovery-as-boot 不能与 Android 同槽共存**：Android 需要 ROM 自己的 `boot` + `vendor_boot`；OrangeFox 需要本树的 `boot.img`。实际可行的做法是双槽：一个槽放 Android，另一个槽放 OrangeFox，通过 `fastboot --set-active=a|b` 切换。
+3. **vendor_boot 组合要谨慎**：本树的 `boot.img` 已针对「recovery 式 vendor_boot」做兼容，但真正的 Android vendor ramdisk（带另一套 `/vendor/lib/modules`）不保证 ABI 兼容；遇到这类组合优先配 stock `vendor_boot.img`。任何未验证的组合都不要做绝对承诺。
+4. **刷回 Android**：把目标槽的 `boot` 和 `vendor_boot` 恢复为 ROM 对应镜像，并确认 `vbmeta` 状态；不要在 recovery 槽上直接期待 Android 启动。
+
+## 5. 仓库结构
+```
+.
+├── Android.mk / AndroidProducts.mk   构建入口与产品注册
+├── BoardConfig.mk / device.mk        板级与产品配置（平台、内核、分区、AVB、加密、recovery 库）
+├── twrp_munch.mk / fox_munch.mk      lunch 目标与 OrangeFox 配置（维护者、WLAN、设置目录）
+├── vendorsetup.sh / system.prop      构建环境变量与 recovery 属性
+├── fox_16.0_wifi.xml                 局部清单（bootable/Recovery → fox_16.0_wifidev）
+├── prebuilt/                         Image（50628624 B）、vendor_boot.img（1622016 B）
+├── vibrator/                         munch-recovery-vibrator（HIDL 1.2 振动服务）
+└── recovery/root/                    recovery ramdisk 覆盖层
+    ├── init.recovery.qcom.rc         挂载链、QTI 安全服务、WLAN 服务与属性门
+    ├── init.recovery.usb.rc          USB gadget / adb / fastbootd / MTP
+    ├── system/bin/                   cnss-daemon、qrtr-ns、wifi-start.sh、wifi-cnss-start.sh、
+    │                                 kona-wpa-cli.sh、postrecoveryboot.sh
+    ├── system/etc/                   recovery.fstab、twrp.flags、task_profiles.json、event-log-tags、
+    │                                 init/（boot-service 阴影）、vintf/manifest.xml、firmware/
+    ├── system/lib/modules/           qca_cld3_qca6390.ko
+    ├── system/lib64/wifi/            QMI/QRTR/CNSS 用户态库
+    ├── twres/images/Default/About/   维护者头像资源
+    └── vendor/                       bin（qseecomd/keymasterd/HAL）、etc（ueventd/vintf/wifi）、
+                                      firmware、firmware_mnt/image、lib64
+```
+
+补充说明：
+
+- `stock/` 与 `log/` 是本地调试素材，已被 `.gitignore` 忽略，不属于仓库交付内容；不要用 `git clean -fdx` 清理工作树。
+- `.gitattributes` 强制文本文件 `eol=lf`，并把 `*.bin`、`*.so`、`*.img`、`*.ko`、`prebuilt/Image`、`recovery/root/vendor/firmware_mnt/image/**`、`recovery/root/vendor/bin/**` 标为 binary，避免 Windows 检出时改坏预编译文件。
+- `recovery/root/` 目前约有 100 多个文件，其中相当一部分是无扩展名的预编译二进制，新增时不要忘记 `git add`。
+
+## 6. WLAN 实现
+### 6.1 设计目标
+本设备树不搬整套 Android Wi-Fi 框架，而是让 **OrangeFox WLAN 页面**在 recovery 内完成：加载 QCA6390 驱动/固件 → 拉起 CNSS/QRTR/IPA → 启动 `wpa_supplicant` → 由 `wpa_cli`/`dhcptool` 完成扫描、关联和 DHCP。`fox_munch.mk` 的 `OF_ENABLE_WLAN := 1` 打开 OrangeFox 的 WLAN 支持；`fox_16.0_wifidev` 提供页面和客户端；设备树提供内核与用户态组件，两者通过 `sys.fox.wlan.up` 和 `/tmp/recovery/sockets` 衔接。
+
+### 6.2 启动链路
+```
+OrangeFox WLAN 页面
+  └─ setprop sys.fox.wlan.up 1
+       └─ init: on property:sys.fox.wlan.up=1 → start wifi-prepare；setprop sys.fox.wlan.up 0
+            └─ wifi-start.sh
+                 ├─ 检查 /firmware/image/qca6390/amss20.bin，创建 WCNSS_qcom_cfg.ini 软链
+                 ├─ printf 1 > /dev/ipa；start wifi-qrtr；start wifi-cnss
+                 ├─ insmod /system/lib/modules/qca_cld3_qca6390.ko
+                 ├─ 等待 /sys/class/net/wlan0（20 × 0.25 s）
+                 ├─ 创建 /tmp/recovery/sockets（属组 wifi、0770）
+                 └─ start wpa_supplicant
+```
+
+其中 `wifi-cnss` 服务带有独立的 mount namespace：`wifi-cnss-start.sh` 先把 `/data` 临时替换为 tmpfs，再启动 `cnss-daemon -n -l`，目的是即使 Android 的 `/data` 已经挂载，CNSS 的校准数据和 socket 也保持在内存中，不被真实 `/data` 覆盖。
+
+### 6.3 关键文件与服务
+| 文件 / 服务 | 路径或定义 | 作用 |
 | --- | --- | --- |
-| `BoardConfig.mk` | `PLATFORM_SECURITY_PATCH` / `VENDOR_SECURITY_PATCH`（解密关键，见 5.2）、`BOARD_MKBOOTIMG_ARGS += --header_version 3` | Encryption 节 |
-| `device.mk` | `BOARD_USES_RECOVERY_AS_BOOT := true`、`TW_INCLUDE_FBE_METADATA_DECRYPT := true` | A/B 节 / Crypto 节 |
-| `recovery/root/init.recovery.qcom.rc` | `on fs` 挂载链（modem/persist/bind）、QTI 服务声明、属性门 | `on fs` 节 / service 声明区 |
-| `recovery/root/system/etc/twrp.flags` | `/firmware` / `/persist` / `/usb_otg` / `/data` 各表项 | 对应挂载点行 |
-| `recovery/root/system/etc/recovery.fstab` | userdata 的 FBE metadata 参数、metadata、modem | 对应挂载点行 |
-| `recovery/root/vendor/etc/ueventd.rc` | `firmware_directories /firmware/image/` | 文件仅此一条规则 |
-| `recovery/root/init.recovery.qcom.rc` 的 `early-init` | 在 hwservicemanager 启动前清理 vendor_boot 注入的 `boot-service.qti.xml` | 见 3.2 |
-| `recovery/root/system/etc/init/android.hardware.boot-service.qti.recovery.rc` | 阴影：覆盖 vendor_boot 注入的 AIDL boot service 声明，防止 TWRP 永久等待 | 文件本身（见 5.11） |
+| QCA6390 驱动 | `recovery/root/system/lib/modules/qca_cld3_qca6390.ko` | 由 `wifi-start.sh` 用 `insmod` 加载 |
+| WCNSS 配置 / IPA 固件 | `recovery/root/system/etc/firmware/wlan/qca_cld/qca6390/WCNSS_qcom_cfg.ini`、`ipa_fws.*`、`ipa_uc.*` | WCNSS 配置通过软链被驱动读取；IPA 固件供 IPA 驱动初始化 |
+| `wifi-start.sh` | `recovery/root/system/bin/wifi-start.sh` | 总启动脚本：固件检查、IPA、CNSS/QRTR、驱动、等待 wlan0、启动 supplicant |
+| `wifi-cnss-start.sh` | `recovery/root/system/bin/wifi-cnss-start.sh` | 在私有 mount namespace 中启动 `cnss-daemon` |
+| `kona-wpa-cli.sh` | `recovery/root/system/bin/kona-wpa-cli.sh` | 首次 `SCAN` 时等待控制 socket 就绪，然后转给 `wpa_cli.real` |
+| `wpa_supplicant` 服务 | `init.recovery.qcom.rc` 的 `service wpa_supplicant` | 以 `-Dnl80211 -i wlan0 -O/tmp/recovery/sockets` 启动 |
+| 用户态库 | `recovery/root/system/lib64/wifi/*.so` | QRTR、QMI、CNSS 等库；服务通过 `LD_LIBRARY_PATH=/system/lib64/wifi` 查找 |
+| `wpa_supplicant.conf` | `recovery/root/vendor/etc/wifi/wpa_supplicant.conf` | `ctrl_interface`、`pmf=1`、`sae_pwe=2` 等 |
+| `libnetutils.so` | `device.mk` 的 `RECOVERY_LIBRARY_SOURCE_FILES` | `dhcptool` 依赖它完成 DHCP |
 
----
+`init.recovery.qcom.rc` 中的三个关键服务名称为：
 
-## 5. 关键技术实现
+- **`wifi-prepare`**：执行 `wifi-start.sh` 的总入口；
+- **`wifi-qrtr`**：启动 `/system/bin/qrtr-ns -f`；
+- **`wifi-cnss`**：启动 `wifi-cnss-start.sh`，再 exec `cnss-daemon`。
 
-### 5.1 recovery-as-boot 与 boot 镜像头
+> 命名必须保持一致：`wifi-start.sh` 通过 `setprop ctl.start wifi-qrtr` / `wifi-cnss` 拉起服务；服务名改动时同步 `init.recovery.qcom.rc` 与 `wifi-start.sh`，脚本名改动时同步 `BoardConfig.mk` 的 `BOARD_RECOVERY_IMAGE_PREPARE`。
 
-* `device.mk` 打开 `BOARD_USES_RECOVERY_AS_BOOT := true`，并启用 `ENABLE_VIRTUAL_AB := true` / `AB_OTA_UPDATER := true`。
-* boot 镜像头版本走 `BOARD_MKBOOTIMG_ARGS += --header_version 3`（`BoardConfig.mk` 内核段），由 AOSP 直接透传给 `mkbootimg`（`build/make/core/Makefile` 的 mkbootimg 调用点）。
-* OrangeFox 运行时从 `BOARD_BOOT_HEADER_VERSION` 读取并报告镜像头版本。`device.mk` 显式设置 `PRODUCT_BUILD_VENDOR_BOOT_IMAGE := false`，保留预编译的 vendor_boot。
-* 内核走预编译路线：`BOARD_KERNEL_IMAGE_NAME := Image` + `TARGET_PREBUILT_KERNEL := $(DEVICE_PATH)/prebuilt/Image`（`BoardConfig.mk:35-38`），不编译 `kernel/xiaomi/munch`。
-* `BOARD_KERNEL_CMDLINE` 为空，设备特有的 cmdline 由 TWRP 自己追加。
-* `vendor_boot` 是独立的镜像：stock munch 的 vendor ramdisk 只有 `first_stage_ramdisk/fstab.qcom`（压缩后 2,347 B），DTB 1,613,352 B。设备树通过 `BOARD_PREBUILT_VENDOR_BOOTIMAGE := $(DEVICE_PATH)/prebuilt/vendor_boot.img` 和 `BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE := 100663296` 让 `mka vendorbootimage` 输出 stock vendor_boot；详见 3.2 的实测边界。**2026-11-28 起，TWRP 的 boot ramdisk 会阴影覆盖 recovery 式 vendor_boot 的注入文件（5.11），因此刷 TWRP 可以只刷 `boot.img`；`vendor_boot.img` 仍用于从零搭 stock 环境和 ROM 恢复。**
-
-### 5.2 FBE 元数据解密（本树最重要的一处修复）
-
-**症状**：TWRP 看得见 `/metadata`，但报 `I:Unable to decrypt metadata encryption`，`/data` 探测失败。
-
-**根因链**（历史日志 `log/logcat.txt`）：
-
-```
-rsp_header->status: -62 (KEY_REQUIRES_UPGRADE)
-  -> keystore2 upgrade_keyblob_if_required_with
-  -> Error::Km(INVALID_ARGUMENT) -38
-  -> decryptWithKeystoreKey failed
-  -> I:Unable to decrypt metadata encryption
-```
-
-**key blob 里的真实参数**（`/metadata/vold/metadata_encryption/key/keymaster_key_blob`，232 B，magic `pKMblob` + CBOR）：
-
-| Keymaster tag | blob 中的值 | TWRP 原来提供的 |
-| --- | --- | --- |
-| `OS_VERSION` (705) | 160000 | 160000 ✅ |
-| `OS_PATCHLEVEL` (706) | 202608 | 202506 ❌ |
-| `VENDOR_PATCHLEVEL` (718) | 20260801 | 0 / 空 ❌ |
-| `BOOT_PATCHLEVEL` (719) | 20250301 | 20250301 ✅ |
-
-Keymaster 4.0 的 HAL（`libqtikeymaster4.so`）只读三个属性：`ro.build.version.release`、`ro.build.version.security_patch`、`ro.vendor.build.security_patch`；`BOOT_PATCHLEVEL` 只能来自 bootloader / boot 镜像头，属性改不动它。
-
-**已落地修复**：`BoardConfig.mk` 的 Encryption 节（`PLATFORM_SECURITY_PATCH` / `VENDOR_SECURITY_PATCH` 两行）
+### 6.4 wpa_cli wrapper
+OrangeFox 首次扫描可能早于 supplicant 创建控制 socket。`kona-wpa-cli.sh` 只在参数恰好为 `-i wlan0 -p /tmp/recovery/sockets SCAN` 时等待 socket（最多 20 × 0.25 s），随后无条件 `exec /system/bin/wpa_cli.real "$@"`。构建时 `BoardConfig.mk` 的 `BOARD_RECOVERY_IMAGE_PREPARE` 会：
 
 ```make
+cp -fp "$(TARGET_OUT_VENDOR_EXECUTABLES)/wpa_cli" "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/wpa_cli.real"
+mv -f "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/kona-wpa-cli.sh" "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/wpa_cli"
+```
+
+也就是说：**源码里的脚本名是 `kona-wpa-cli.sh`，镜像里安装为 `wpa_cli`；真正的上游 CLI 是 `wpa_cli.real`**。排障时应检查 `/system/bin/wpa_cli` 是否为 wrapper、`/system/bin/wpa_cli.real` 是否存在。
+
+### 6.5 WPA3 与已知边界
+- `wpa_supplicant.conf` 使用 `pmf=1`、`sae_pwe=2`，标准 AOSP supplicant 可以处理 WPA3-SAE。
+- **本分支没有 WPA3 兼容补丁**；如果替换 supplicant、切换 Recovery 分支或更换驱动固件，必须重新验证 WPA3 关联和 DHCP。
+- 已实测 WPA3 SAE 可完成关联并获得 DHCP 地址，但具体 AP、频段和驱动固件组合仍以实际设备为准。
+- 缺少 `wlan_mac.bin` 时，QCA6390 初始化可能等待约 12 秒并生成随机 MAC，不同启动之间可能变化；这是当前已知限制，不是 WLAN 启动脚本死循环。
+- OrangeFox WLAN 页面的「测试联网/DNS」按钮会调用 `busybox ping`，而当前镜像**未打包 busybox**，会报 `busybox: inaccessible or not found`。若需要该功能，在 `vendorsetup.sh` 的 munch 分支加入 `export FOX_USE_BUSYBOX_BINARY=1` 后重新构建即可；这不影响实际的 WLAN 关联和 DHCP。
+
+## 7. 关键技术
+### 7.1 recovery-as-boot 与 boot 镜像头
+- `device.mk` 设置 `BOARD_USES_RECOVERY_AS_BOOT := true`、`ENABLE_VIRTUAL_AB := true`、`AB_OTA_UPDATER := true`。
+- `BoardConfig.mk` 使用 `BOARD_BOOT_HEADER_VERSION := 3`，并通过 `BOARD_MKBOOTIMG_ARGS += --header_version $(BOARD_BOOT_HEADER_VERSION)` 传给 `mkbootimg`。
+- 内核使用预编译 `prebuilt/Image`（`TARGET_PREBUILT_KERNEL`），不编译 `kernel/xiaomi/munch`；`BOARD_KERNEL_CMDLINE` 为空，设备相关参数由 TWRP/OrangeFox 追加。
+- `device.mk` 设置 `PRODUCT_BUILD_VENDOR_BOOT_IMAGE := false`，保留预编译 `prebuilt/vendor_boot.img`，避免构建系统重新生成一个内容不匹配的 vendor_boot。
+- `prebuilt/vendor_boot.img` 为 stock munch 的基线镜像（1,622,016 B），构建时按 96 MiB 分区大小处理。它的 vendor ramdisk 很小，主要用于 first-stage fstab；真正的兼容性处理见 7.7。
+
+### 7.2 FBE metadata 解密（本树最关键的修复）
+**症状**：TWRP/OrangeFox 能看到 `/metadata`，但报 `I:Unable to decrypt metadata encryption`，`/data` 无法挂载。
+
+**原因**：Keymaster 4.0 的 QTI HAL（`libqtikeymaster4.so`）在解密 metadata key blob 时，会把 blob 中的 `OS_PATCHLEVEL`、`VENDOR_PATCHLEVEL` 与构建属性比较；stock ROM 写入的 key blob 可能要求比默认 recovery 属性更新的 patch level。当属性偏旧时，TA 返回 `KEY_REQUIRES_UPGRADE`（-62）或 `INVALID_ARGUMENT`（-38），最终表现为 metadata 解密失败。
+
+**修复**：`BoardConfig.mk` 的 Encryption 节设置：
+
+```make
+PLATFORM_VERSION := 99.87.36
+PLATFORM_VERSION_LAST_STABLE := $(PLATFORM_VERSION)
 PLATFORM_SECURITY_PATCH := 2099-12-31
 VENDOR_SECURITY_PATCH := $(PLATFORM_SECURITY_PATCH)
 ```
 
-生成出的属性是 `ro.build.version.security_patch=2099-12-31` 与 `ro.vendor.build.security_patch=2099-12-31`（`log/recovery.log` 的属性转储已实测这两条）。比 blob 要求的日期更新，Keymaster 会在 TEE 里做一次性升级。**关于「不落盘」**：当次启动的日志确实打印了
+生成出的 recovery 属性为 `ro.build.version.release=99.87.36`、`ro.build.version.security_patch=2099-12-31`、`ro.vendor.build.security_patch=2099-12-31`。
 
-```
-KeyMint upgraded <blob> for this operation only; the on-disk blob is left unchanged
-```
+远未来的 patch level 会让 Keymaster 在 TEE 内做一次性的 key blob 升级，从而通过 metadata 解密。**注意**：这只是构建期属性，不代表设备真实补丁级别；`BOOT_PATCHLEVEL` 来自 bootloader / boot 镜像头，不能靠改属性解决。换上游清单或换构建分支后，必须重新全量构建并用 `getprop` 复核这些值是否仍然生效（上游 AOSP 对部分变量有 `ifdef + $(error)` 守卫，不能假设行为不变）。
 
-（`log/logcat.txt` 中 metadata / unencrypted / DE 三个 key blob 各一条）。这只是**该次运行的观测结果**，不是对 TA 行为的普遍保证；刷回官方系统前仍建议自行备份 key blob。实测结果：`Successfully decrypted metadata encrypted data partition with new block device: '/dev/block/mapper/userdata'` → `All found users are decrypted` → `/data` 以 f2fs rw 挂载。
+其他 FBE 相关配置：
 
-**备选方案**：把 patch level 精确设成 blob 里的 `2026-08-01` 也能解密（已用 `resetprop` 在设备上验证过），只是维持一个会过期的日期不如远未来值省事。
+- `TW_SKIP_ADDITIONAL_FSTAB := true`：避免 ROM fstab 的 F2FS `age_extent_cache` 等新选项传给原厂 4.19 内核；保留 `recovery.fstab` 中 `inlinecrypt` 和 wrapped key 参数。
+- `TW_USE_FSCRYPT_POLICY := 2`：Android 13 固件的 fscrypt policy v2；TWRP 只有取值恰好为 `1` 时才选 v1。
+- 备份 key blob：在刷回官方系统或改回官方 boot 之前，建议自行备份 `/metadata/vold/metadata_encryption/` 下的 key blob，避免不可逆的升级影响。
 
-**踩过的坑**：
+### 7.3 QTI 安全服务（qseecomd / keymaster / gatekeeper）
+recovery 不会导入 stock 的 `vendor/etc/init/*.rc`，因此这些服务必须在 `recovery/root/init.recovery.qcom.rc` 中重新声明：
 
-* 不要把 `ro.build.version.security_patch` 写进设备树 `system.prop`：`build/make/tools/post_process_props.py` 的 `override_optional_props` 会直接报 `error: found duplicate sysprop assignments` 让构建失败。
-* `ro.vendor.build.security_patch` 由 `build/make/core/sysprop_config.mk` 从 `VENDOR_SECURITY_PATCH` 取（android-16 标签实测该行为仍在），所以必须显式给 `VENDOR_SECURITY_PATCH` 赋值。
-* 属性最终来源是 `prop.default`（`build/make/core/Makefile` 按 system→vendor→odm→product→system_ext 顺序拼接），后加载的覆盖先加载的。
-* `resetprop` 改这两个属性只对当前这次启动有效，**不能**作为永久修复；永久修复必须在设备树里。
-* **版本 / 补丁级别覆盖口径**：上游 AOSP（twrp-16.0 清单锁定的 `android-16.0.0_r1`）在 `build/make/core/version_util.mk` 里对 `PLATFORM_SECURITY_PATCH` / `PLATFORM_VERSION_LAST_STABLE` 设了 `ifdef ... $(error)` 守卫并 `.KATI_READONLY`，`PLATFORM_VERSION` 本身则没有 ifdef 守卫（REL 通道下才会被 `= $(PLATFORM_VERSION_LAST_STABLE)` 派生覆盖）。**但在本仓库实际使用的 TWRP-16 构建里，设备树 `BoardConfig.mk` 直接赋值 `PLATFORM_SECURITY_PATCH` / `PLATFORM_VERSION` / `PLATFORM_VERSION_LAST_STABLE := $(PLATFORM_VERSION)` 是生效的**——`log/recovery.log` 实测产物属性 `ro.build.version.security_patch=2099-12-31`、`ro.build.version.release=99.87.36`。不要把「上游有守卫」误读成「设备树赋值必然报错」；换上游分支/清单时再重新验证一次即可（重新验证方法：全量构建后 `getprop` 比对）。
-* `VENDOR_SECURITY_PATCH` 由构建系统从 `PLATFORM_SECURITY_PATCH` 派生（`build/make/core/sysprop_config.mk` 写出 `ro.vendor.build.security_patch=$(VENDOR_SECURITY_PATCH)`），本树显式写 `VENDOR_SECURITY_PATCH := $(PLATFORM_SECURITY_PATCH)` 只是把这条派生链固定下来，防上游默认值变化。
-
-### 5.3 QTI 安全服务（qseecomd / keymaster / gatekeeper）
-
-recovery 不会导入 stock 的 `vendor/etc/init/*.rc`（stock 里这些文件都在，只是不生效），所以 `init.recovery.qcom.rc` 必须自己声明这些服务：
-
-| 服务 | 定义位置 | 说明 |
+| 服务 | 作用 | 关键配置 |
 | --- | --- | --- |
-| `vendor.qseecomd` | `init.recovery.qcom.rc` 的 service 声明区 | `class core`，在 `on fs` 末尾被 `start`；启动前先 `wait /dev/qseecom` 与 `ssd` 节点 |
-| `vendor.keymasterd` | 同文件 service 声明区 | `class core`，`disabled`，由属性门拉起 |
-| `keymaster-4-0` | 同文件 service 声明区 | `class hal`，必须写 `interface android.hardware.keymaster@4.0::IKeymasterDevice default`，否则 `ctl.interface_start` 的 lazy HAL 请求找不到服务 |
-| `gatekeeper-1-0` | 同文件 service 声明区 | 同上，`interface android.hardware.gatekeeper@1.0::IGatekeeper default` |
+| `vendor.qseecomd` | QSEECom 守护进程 | `class core`，`on fs` 末尾启动；启动前等待 `/dev/qseecom` 与 `ssd` 节点 |
+| `vendor.keymasterd` | 保持 keymaster TA 常驻 | `class core`，`disabled`，由属性门拉起 |
+| `keymaster-4-0` | Keymaster 4.0 HIDL HAL | 必须声明 `interface android.hardware.keymaster@4.0::IKeymasterDevice default` |
+| `gatekeeper-1-0` | Gatekeeper 1.0 HIDL HAL | 必须声明 `interface android.hardware.gatekeeper@1.0::IGatekeeper default` |
 
-启动门槛（属性门）：
+启动属性门：
 
 ```
 on property:hwservicemanager.ready=true && property:vendor.sys.listeners.registered=true
@@ -228,51 +261,17 @@ on property:hwservicemanager.ready=true && property:vendor.sys.listeners.registe
     start vendor.keymasterd
 ```
 
-`vendor.sys.listeners.registered` 由 qseecomd 自己设置；没有这道门，HAL 会在 QSEE 就绪前调 `QSEECom_start_app` 并崩溃重启。
+`vendor.sys.listeners.registered` 由 qseecomd 自己设置；如果缺少这道门，HAL 会在 QSEE 就绪前调用 `QSEECom_start_app` 并崩溃重启。
 
-`on early-init` 会把 `/vendor/lib64` bind 到 `/vendor_lib64`，后续即使真 vendor 分区被挂上也不会遮蔽这些安全库。所有 QTI 服务共用同一条 `setenv LD_LIBRARY_PATH`：`/vendor_lib64:/vendor_lib64/hw:/vendor/lib64:/vendor/lib64/hw:/system/lib64:/sbin`——`/vendor_lib64` 必须排在 `/vendor/lib64` 前面。
+其他要点：`on early-init` 把 `/vendor/lib64` bind 到 `/vendor_lib64`，防止后续挂载真实 vendor 分区后遮蔽安全库（`LD_LIBRARY_PATH` 中 `/vendor_lib64` 必须排在 `/vendor/lib64` 前面）；`on fs` 放开 `/dev/qseecom` 和 `/dev/ion` 权限，否则 QSEECom 的 listener 注册与 `start_app` 会失败。`libion.so` 与 `libnetutils.so` 由 `device.mk` 的 `RECOVERY_LIBRARY_SOURCE_FILES` 带入 recovery，分别支撑 ION 共享缓冲和 DHCP。keymaster TA 不在 modem 分区，而在 `keymaster_a` 分区的签名镜像中；树里以拆分 MBN 形式放在 `recovery/root/vendor/firmware_mnt/image/`（共 27 个文件），`libkeymasterdeviceutils.so` 硬编码搜索该目录。`on fs` 还写入 `force_sysfs_fallback 1`，并由 `ueventd.rc` 的 `firmware_directories /firmware/image/` 兜底。
 
-`on fs` 还会放开两个节点权限：`/dev/qseecom`（QSEECom 的客户端节点）和 `/dev/ion`（QSEECom 通过 ION 分配共享缓冲，默认 root-only，不放权则每次 listener 注册和 `start_app` 都失败）。
+### 7.4 persist 与设置持久化
+当前路径：`twrp.flags` 声明 `/persist`（ext4，`/dev/block/bootdevice/by-name/persist`）；`fox_munch.mk` 设置 `OF_SETTINGS_ROOT_DIRECTORY := /persist`，`vendorsetup.sh` 同步导出 `FOX_SETTINGS_ROOT_DIRECTORY=/persist`。这样设置写入真实 persist 分区，不受 `/data` 上 F2FS checkpoint 回滚影响；主题等杂项仍使用 `/sdcard/Fox`。
 
-这些服务的二进制全部随 ramdisk 的 **`/vendor/bin`**（`recovery/root/vendor/bin/`）提供：`qseecomd`、`keymasterd` 与 `bin/hw/` 下的 keymaster/gatekeeper HAL；它们不在 `/system/bin` 里。
+> **历史方案说明**：早期 TWRP-only 版本还曾在 `on fs` 中把 persist 挂到 `/persist`，再 bind 到 `/mnt/vendor/persist`，以满足 TWRP 的 `TW_PERSIST_DIR=/mnt/vendor/persist/TWRP`。当前 OrangeFox 已通过自身分区表处理 `/persist`，`init.recovery.qcom.rc` 中不再保留这段 bind。若将来回退到不自带 persist 处理的 TWRP，或某个组件重新依赖 `/mnt/vendor/persist`，可按「真分区挂 `/persist` → bind 到 `/mnt/vendor/persist`」的方式恢复，并验证 TWRP 不会在启动时卸载该 bind。
 
-**keymaster TA 在哪**：munch 的 keymaster TA 不是 modem 分区里的，而是 `keymaster_a` 分区（sde11）的签名镜像；树里以拆分 MBN 形式放在 `recovery/root/vendor/firmware_mnt/image/`（`keymaster.*` / `keymaster64.*` / `sp_keymaster.*` 共 27 个文件）。`libkeymasterdeviceutils.so` 硬编码搜索 `/vendor/firmware_mnt/image`，QSEECom 打开 `<dir>/<app>.mdt` 与 `.b00..`。因为文件就在 ramdisk 里，这条路径**不需要挂载任何分区**即可解析。
-
-`on fs` 里还写了一行 `write /proc/sys/kernel/firmware_config/force_sysfs_fallback 1`，让内核固件加载器走 sysfs 回退路径；`recovery/root/vendor/etc/ueventd.rc` 追加 `firmware_directories /firmware/image/` 作为兜底别名。
-
-**ueventd 的实际入口链**（TWRP 16 / Android 16 行为，实机日志 `log/logcat.txt` 的 ueventd 段可复核）：ueventd 只解析 ramdisk 里的 `/system/etc/ueventd.rc`（该文件由构建系统提供，不在本设备树里），并把它声明的 `/vendor/etc/ueventd.rc`、`/odm/etc/ueventd.rc` 加进 import 列表——本设备树唯一贡献的 ueventd 配置就是 `recovery/root/vendor/etc/ueventd.rc` 这 10 行。历史上树里还存在过一份 ramdisk 根部的 `/ueventd.rc`（516 行），但 ueventd 从不解析根目录的这个位置（Android 16 的 ueventd 解析列表里只有 `/system/etc/ueventd.rc` 与 legacy 的 `/vendor/ueventd.rc`、`/odm/ueventd.rc`、`/ueventd.<hardware>.rc`，且 legacy 路径仅在 `first_api_level < 33` 时生效），实机日志也没有任何解析它的记录，因此该文件从未生效，现已删除。
-
-### 5.4 persist 挂载与 TWRP 设置保存
-
-**症状**：TWRP 里改的设置重启后丢失，`recovery.log` 里有 `Unable to find partition for path /mnt/vendor/persist/TWRP`。
-
-**根因**：TWRP 16.0 把设置目录定义为 `TW_PERSIST_DIR = /mnt/vendor/persist/TWRP`（`bootable/recovery/variables.h` 的 `TW_PERSIST_DIR` / `TW_PERSIST_ROOT`），而本树 `recovery.fstab` 的 persist 行是注释掉的，TWRP 的分区表里没有挂载点是 `/mnt/vendor/persist` 的表项，于是解析不到分区、设置写不进去。
-
-**修复**（`init.recovery.qcom.rc` 的 `on fs` persist 段）：
-
-```
-mkdir /mnt/vendor 0775 shell system
-mkdir /mnt/vendor/persist 0775 shell system
-wait /dev/block/bootdevice/by-name/persist 10
-mount ext4 /dev/block/bootdevice/by-name/persist /persist noatime nosuid nodev barrier=1
-mount none /persist /mnt/vendor/persist bind
-```
-
-为什么绕这一圈：TWRP 启动时会卸载自己管理的挂载点，并且只按路径首段解析分区，所以它「拿不住」`/mnt/vendor/persist` 本身。真分区挂到 `/persist`（这个挂载点 TWRP 认得，`twrp.flags` 的 `/persist` 表项），再从 `/persist` bind 到 `/mnt/vendor/persist`；bind 发生在 init 的 `on fs`（远早于 TWRP 启动），且不在 TWRP 自己的挂载列表里，`PartitionManager::Is_Mounted_By_Path()`（TWRP `partitions.cpp`）查询时内核已经把它视为挂载状态，于是既不会被卸载，也不需要解析分区，设置就能稳稳写进真分区。
-
-参考上游实现：[lingqiqi5211/twrp_device_xiaomi_sm8750@aaa74ed](https://github.com/lingqiqi5211/twrp_device_xiaomi_sm8750/commit/aaa74ed11b18d69a4ba17976803f184b66ab1517)。
-
-> 本节原有的一处副作用是给振动 HAL 的校准数据（`/mnt/vendor/persist/haptics/*`）提供路径。振动 HAL 已在 `7071440` 移除（见 5.8），现在 persist 挂载只为 TWRP 设置服务。
-
-### 5.5 `/firmware`(modem) 挂载
-
-**症状**：`Failed to mount '/firmware' (No such file or directory)`，`Actual block device: ''`；`on fs` 里白等一整个 `wait` 超时（先是 10 s，后来 30 s）。
-
-**根因**（用 `log/` 里的日志复核后推翻了更早版本的结论）：原来等的是 `/dev/block/bootdevice/by-name/modem`，但**这个节点在本机根本不存在**——`modem` 是 slotselect 分区，真名是 `modem_a` / `modem_b`（`recovery.fstab:63` 的 `/vendor/firmware_mnt` 和 `twrp.flags:20` 的 `/modem` 都带 `slotselect`，正是这个原因）。非后缀的 `by-name/modem` 是 **TWRP 自己**在解析 `/modem` 表项时创建的（TWRP `partitions.cpp` 的 by-name 链接维护逻辑，先 `unlink` 再 `symlink`），而 init 的 `on fs` 远早于 TWRP 启动。所以这个 `wait` 无论给多久都不会成功，只会烧掉整个超时时间。
-
-而且 init 的 action 是串行执行的：那次（更早的）30 s `wait` 把后面整条链都堵住了——`healthd`、`qseecomd`、TWRP 自己全都等到 boot 32.33–32.35 s 才启动（pid 为那次历史日志中的值）。也就是说 **「10 → 30」并没有修好 `/firmware`，只是把白等从 10 s 变成了 30 s。**
-
-**修复**（`init.recovery.qcom.rc` 的 `on fs` modem 段）：等真正的节点。`ro.boot.slot_suffix` 在 init 第二阶段早期就有了（本机是 `_a`），超时放宽到 60 s 当纯余量（节点一出现 `wait` 就返回，不会真的等满）：
+### 7.5 modem / firmware 挂载
+`modem` 是 **slotselect** 分区，真实节点是 `modem${ro.boot.slot_suffix}`（即 `modem_a` / `modem_b`），不存在裸 `by-name/modem` 节点。`init.recovery.qcom.rc` 的 `on fs` 因此写：
 
 ```
 wait /dev/block/bootdevice/by-name/modem${ro.boot.slot_suffix} 60
@@ -280,314 +279,172 @@ mkdir /firmware 0755 root root
 mount vfat /dev/block/bootdevice/by-name/modem${ro.boot.slot_suffix} /firmware ro shortname=lower
 ```
 
-同时给 `twrp.flags` 的 `/firmware` 表项补上 `slotselect`，让 TWRP 自己就能解析，不必依赖它自建的链接（否则开机还会弹一次 `Failed to mount '/firmware'`）。
+60 秒只是余量，节点出现后 `wait` 立即返回。`twrp.flags` 的 `/firmware` 与 `recovery.fstab` 的 `/vendor/firmware_mnt` 都带 `slotselect`，让 TWRP/OrangeFox 能自行解析。`/firmware/image/qca6390/amss20.bin` 是 WLAN 启动脚本检查的 QCA6390 固件路径。
 
-**修复后的验证边界**：「32 s 才启动」的那次现场来自**更早一次**的启动日志（当时 `wait` 还在等错误节点）；`log/` 里现存的是**修复后**的一次启动：`ro.boottime.vendor.qseecomd` 约 2.7 s、`/firmware` 以 vfat 挂载在 `modem_a`（`dev.mnt.blk.firmware=sde5`）、TWRP 分区表里 `/firmware` 显示 448 MB 可用。两次日志都只各自证明当次启动，不构成对未来构建的持续保证。
+### 7.6 触摸固件（focaltech_ts_fw.bin）
+- 文件位置：`recovery/root/vendor/firmware/focaltech_ts_fw.bin`，大小 **113092 B**，SHA-256 为 `8baf73fd6221605ef815646b3c08c1c6e16566c71f41f0cf0c8cb371cb1ff0e1`；来源是从当前 `prebuilt/Image`（50628624 B）偏移 `0x2E8FB60` 处提取，与内核内嵌固件**逐字节相同**。
+- 为什么必须提供：FTS 驱动请求失败时会回退到内核内置固件；若内嵌固件与面板版本不一致，驱动可能整片擦写重刷面板，表现为进入 recovery 后长时间无触摸。
+- `postrecoveryboot.sh` 在主界面前检查 `dmesg` 中的 `fts_fwupg_work` 状态；若固件任务仍在运行，最多等待 **20 秒**（40 × 0.5 s），超时后允许进入主界面，避免永久卡住。
+- **换内核后必须重做校验**：替换 `prebuilt/Image` 后，重新提取并替换该固件，确保两者哈希一致；否则不要发布新镜像。校验命令见 8.5。
 
-### 5.6 触摸固件（focaltech_ts_fw.bin）
+### 7.7 recovery 式 vendor_boot 兼容
+部分 Android 12+ 的 AOSP/LineageOS 系 ROM 会把**自己的 recovery ramdisk** 放进 `vendor_boot`。这种 vendor ramdisk 会额外带来：
 
-**这一节与旧版 README 的结论相反，请注意。**
+- `system/etc/vintf/manifest/boot-service.qti.xml`：一个 `<manifest type="device">` 片段。hwservicemanager 把 `/system/etc/vintf/manifest/` 当作 framework fragment 读取，遇到 device 类型会解析失败并自禁（`hwservicemanager.disabled=true`），所有 HIDL HAL 一起消失。
+- `system/etc/init/android.hardware.boot-service.qti.recovery.rc`：声明 AIDL `android.hardware.boot.IBootControl/default`。该服务在 recovery 下无法注册，但 TWRP 的 `BootControlClient::WaitForService()` 会无限等待，导致卡第一屏。
 
-* 触摸控制器请求的固件文件名是 `focaltech_ts_fw.bin`。文件**不在** `stock/vendor/firmware/` 的 380 个文件里，**但确实存在于内核镜像内部**。
-* 已实测：`recovery/root/vendor/firmware/focaltech_ts_fw.bin`（113092 B）与 `prebuilt/Image` 偏移 `0x2E8FB60` 处内嵌的固件**逐字节相同**，SHA-256 均为
-  `8BAF73FD6221605EF815646B3C08C1C6E16566C71F41F0CF0C8CB371CB1FF0E1`。
-* 因此这份文件的来源是「从内核映像里提取出来、放回 ramdisk 的 `/vendor/firmware/`」，属于**恢复内核内置固件**，不是伪造：该固件是分块/分段格式（首字节 `00 00 20 60`，随后是重复的 `00 00 AA 70` 段标记），必须按真实的分段布局整份写入才有效。
+当前设备树的处理：
 
-**为什么这很关键**：FTS 驱动在请求失败时会回退到**内核内置固件**；如果内置版本与面板里的不一致，驱动会**整片擦写重刷**面板。历史现场是 `fw version in tp:28, host:21`，boot 32.45→46.56 s 共 14.1 s 面板都停在 bootloader 里，完全没有触摸，正好是「刚进 recovery 不能触摸」，等约 15 s 会自己恢复。把与内核匹配的固件放到 `/vendor/firmware/` 可以避免这次不一致重刷。
+1. `init.recovery.qcom.rc` 的 `on early-init` 执行 `rm /system/etc/vintf/manifest/boot-service.qti.xml`，在 hwservicemanager 启动前删除 ROM 注入的 device fragment；`BoardConfig.mk` 的 `BOARD_RECOVERY_IMAGE_PREPARE` 同时用 `rm -f` 清理增量构建中可能残留的旧 shadow 文件，避免打包清单引用已删除路径。
+2. 保留 `recovery/root/system/etc/init/android.hardware.boot-service.qti.recovery.rc` 作为**注释-only 阴影**。boot ramdisk 后解压，同路径覆盖 vendor_boot 的版本，init 不会定义 `vendor.boot-qti`，TWRP 因而回退到本 recovery 自带的 HIDL `boot@1.1` 服务。
+3. 对 `system/etc/vintf/manifest/boot-service.qti.xml`，本树不再随 ramdisk 提供 framework 空清单（早期版本曾这样做）；现在由 early-init 直接删除 ROM 注入文件，`BoardConfig.mk` 同时清理增量构建的旧 shadow，效果相同且减少一个需要维护的文件。
 
-**当前验证状态**（`log/` 现存日志，属历史快照）：修复后的一次启动里 `fts_get_fw_file_via_request_firmware` 报 `request successfully`、`fw version in tp:28, host:28`——请求从 ramdisk 的 `/vendor/firmware/focaltech_ts_fw.bin` 命中，且版本一致、未触发重刷。注意两点边界：① 这份日志对应的构建日期早于固件入仓的提交时间，只能证明「当次启动正常」，不证明当前 HEAD；② 437487f 之前的旧内核（NijikaX 4.19.325）**没有**内嵌这份固件，而当前 `prebuilt/Image`（4.19.157）有——换内核后必须重做 8.3 的校验。
+> 真机验证记录：同一份带上述处理的 `boot.img` 曾在 stock vendor_boot、全量 recovery vendor_boot、a/b 槽的多种组合下进入 OrangeFox，并完成 FBE 解密（历史实测）。这些组合对当前 HEAD 仍需按第 8 章复测；如果遇到真正的 Android vendor ramdisk（带另一套内核模块），优先配 stock `vendor_boot.img`，不要假设模块 ABI 兼容。
 
-**改动前必须验证**：换内核（替换 `prebuilt/Image`）后，内嵌固件可能变化。此时必须重新从新镜像里提取固件并替换 `recovery/root/vendor/firmware/focaltech_ts_fw.bin`，否则两者版本不一致，副作用与「不提供文件」一样甚至更糟。提取校验命令见第 8 章。
+### 7.8 振动（HIDL 1.2）
+当前分支包含轻量振动实现：`vibrator/Vibrator.cpp` 编译为 `munch-recovery-vibrator`，注册 `android.hardware.vibrator@1.2::IVibrator/default`，通过 Awinic `awinic_haptic` 的 sysfs（优先 `/sys/bus/i2c/drivers/awinic_haptic/3-005a/`，并回退尝试其他总线）写 `duration` 和 `activate`。`init.recovery.qcom.rc` 在 `hwservicemanager.ready=true` 时启动服务；`BoardConfig.mk` 设置 `TW_SUPPORT_INPUT_1_2_HAPTICS := true`，`system/etc/vintf/manifest.xml` 声明对应 HIDL 实例。
 
-`postrecoveryboot.sh` 在主界面前检查当前启动的 FocalTech 日志。若固件任务仍在运行，就等待结束，最多 20 秒。没有活动的任务时直接进入主界面。
+限制：只保证基础点击/短振动；复杂的 Xiaomi 命名效果（RTP 波形等）未纳入，`vendor.awa.wavelib.so` 虽然在 `vendor/lib64` 中保留，但当前没有服务加载它。
 
-### 5.7 USB OTG
-
-**症状**：`Unable to mount '/usb_otg'`，`/usb_otg Size: 0 B`，内核有 `request_module fs-auto succeeded, but still no fs?`。
-
-**根因**：`twrp.flags` 里 `/usb_otg` 的 fstype 写的是 `auto`。TWRP 只在介质在位时才用 blkid 解析出真实文件系统（`partition.cpp` 的 `Check_FS_Type()`：`Is_Present == false` 就直接返回），没插盘时字符串 `auto` 被原样交给 `mount(2)`，内核去找一个不存在的 `fs-auto` 模块。
-
-**修复**：`twrp.flags:47` 改成 `vfat`。设备节点路径本身没错：UFS 的 6 个 LUN 已经占满 `sda..sdf`，OTG 盘只会是 `sdg` / `sdg1`。插着盘时 blkid 仍会覆盖成真实文件系统，所以固定 `vfat` 不会伤到真实 U 盘。
-
-### 5.8 振动 HAL：已移除（这里是当前分支的真实现状）
-
-**代码状态**：`7071440 移除与小米振动器 HAL 相关的代码和配置文件`。此后 HEAD 上**不存在**下列任何东西：
-
-| 已删除的路径 / 变量 | 原作用 |
+### 7.9 其他关键配置
+| 配置 | 作用 |
 | --- | --- |
-| `recovery/root/vendor/bin/hw/vendor.xiaomi.hardware.vibratorfeature.service` | Xiaomi `vibratorfeature` HAL 预编译二进制 |
-| `recovery/root/vendor/lib64/vendor.hardware.vibratorfeature.IVibratorExt-V1-ndk_platform.so` | HAL 的 Ext 接口库 |
-| `recovery/root/vendor/etc/vintf/manifest/vendor.xiaomi.hardware.vibratorfeature.service.xml` | 该 HAL 的 VINTF 清单 |
-| `vibrator/Android.bp`、`vibrator/ThreadCompat.cpp` | 为解决 Thread 所有权问题而写的 `libmunch_vibrator_compat.so` 兼容库 |
-| `BoardConfig.mk` 的 `NEED_AIDL_NDK_PLATFORM_BACKEND := true` | 生成 AIDL platform-NDK 后端的开关 |
-| `device.mk` 的 `RECOVERY_LIBRARY_SOURCE_FILES` 中两项 `android.hardware.vibrator-V1-ndk_platform.so` / `libmunch_vibrator_compat.so` | 把 AIDL 后端与兼容库 relink 进 recovery 的 `/system/lib64` |
-| `device.mk` 的 `TW_SUPPORT_INPUT_AIDL_HAPTICS := true` 与 `..._FQNAME := "IVibrator/vibratorfeature"` | 告诉 TWRP 有 AIDL 振动 HAL |
-| `init.recovery.qcom.rc` 的 `vibratorfeature-hal-service` 服务块 | 服务声明（含 `setenv LD_PRELOAD` 与 `class_start hal` 用的 `disabled`） |
-| `init.recovery.qcom.rc` 的 aw8697/awinic sysfs `chown`/`chmod` 权限块 | 放开 `f0_save`/`osc_save`/`custom_wave`/`nv_flag`/`f0_value` 等节点 |
-| `recovery/root/system/etc/vintf/manifest/vibratorfeature.xml` | 曾被加入、随后在 `285450c` 被 revert 的 AIDL 清单 |
+| `TW_FRAMERATE := 120` | recovery 界面 120 Hz |
+| `TW_EXCLUDE_APEX := true` | 跳过 recovery 中的 APEX loop 挂载，避免本机内核上的失败挂载 |
+| `TW_BACKUP_EXCLUSIONS := /data/fonts`、`TW_INPUT_BLACKLIST := "hbtp_vm"` | 备份排除字体、屏蔽 `hbtp_vm` 输入设备 |
+| `TW_DEFAULT_BRIGHTNESS := 500` / `TW_MAX_BRIGHTNESS := 2047` | 默认与最大亮度 |
+| `TW_INCLUDE_NTFS_3G` / `TW_INCLUDE_REPACKTOOLS` / `TW_INCLUDE_RESETPROP` | NTFS、重打包工具、resetprop |
+| `TW_INCLUDE_FASTBOOTD` / `TW_HAS_EDL_MODE` | fastbootd 与 EDL 入口 |
+| `system.prop` 的 `ro.adb.secure=0` | recovery 的 adbd 不要求 RSA 授权；这是维护便利，代价是能接触 recovery 的主机可直接 shell |
+| `system.prop` 的 `vendor.gatekeeper.disable_spu=true` | recovery 环境缺少 SPU 时 gatekeeper 必需的开关 |
+| `.gitattributes` | 文本文件 LF、二进制文件显式标记，避免 Windows 检出损坏预编译件 |
 
-**因此当前分支的振动能力是：**
-
-* **基础振动（点击式）走内核 awinic/aw8697 驱动与 input force-feedback**，不依赖任何 HAL：`log/recovery.log` 里 TWRP 自己报告 `Using force-feedback haptics at /dev/input/event3 (awinic_haptic), effect type 82`。`recovery/root/vendor/firmware/aw8697_haptic.bin`（3622 B，与 `stock/vendor/firmware/aw8697_haptic.bin` 逐字节相同）是内核驱动的 ram firmware，`log/dmesg.log` 可见其经 sysfs 回退加载成功（`loaded aw8697_haptic.bin - size: 3622 bytes`）。
-  树里**没有**、也从未有过针对 `/dev/i2c-*` 或 `/sys/class/qcom-haptics/*` 的有效 ueventd 授权：历史版本 README 曾声称根目录 `ueventd.rc` 放开了这些权限，但该文件从未被 ueventd 解析（见 5.3 的入口链），且其内容里也根本没有 qcom-haptics 相关规则——基础振动不需要这些授权。
-* **Xiaomi 命名振动效果（RTP 效果流）不支持**，也刻意不打包：`stock/vendor/firmware/` 里 380 个文件中绝大多数是 `*RTP.bin` 效果文件，体积可观；没有它们不影响基础振动。
-* `recovery/root/vendor/lib64/vendor.awa.wavelib.so`（631200 B，与 `stock/vendor/lib64/vendor.awa.wavelib.so` 逐字节相同）**仍在仓库里**，但目前没有服务加载它（它的唯一消费者是被删除的 vibratorfeature HAL）。保留原因见 `c972f34` 的修复历史；如需减重可评估移除，但要确认没有别的引用。
-
-**历史教训（保留，避免重走一遍）**：旧 HAL 在 Android 16 recovery 下崩溃的根因是
-`F RefBase : incStrongRequireStrong() called on 0x... which isn't already owned` → `Fatal signal 6 (SIGABRT)`。
-其机制是：HAL 在 `0xc038` 分配 `Thread` 子类、`0xc04c` 保存裸指针、`0xc06c` 直接调用虚表里的 `Thread::run`，中间没有建立强引用；而 Android 16 的 `system/core/libutils/Threads.cpp` 使用 `sp<Thread>::fromExisting(this)`，会调用 `incStrongRequireStrong()` 并 abort。当时的对策是 `LD_PRELOAD` 拦截 `_ZN7android6Thread3runEPKcim`、只在计数为 `1 << 28` 时建立一次 legacy owner。**该 HAL 与其兼容库现已整体移除**，若将来要重新引入振动 HAL，请从这里重新评估，不要去改全局 RefBase 检查。
-
-### 5.9 其它已做的调整
-
-* `TW_FRAMERATE := 120`（`d6bf374`）：recovery 界面 120 Hz。
-* `TW_USE_FSCRYPT_POLICY := 2`：Android 13 固件用 fscrypt policy v2。TWRP 只在取值恰好为 `1` 时选 v1，其它值（含 2）都落在 v2，即 `2 == 默认 ==` 期望值。
-* `TW_EXCLUDE_APEX := true`：跳过 recovery 里的 APEX loop 挂载，本机内核上 APEX 探测只会白白多一次失败挂载。
-* `TW_BACKUP_EXCLUSIONS := /data/fonts`、`TW_INPUT_BLACKLIST := "hbtp_vm"`、`TW_DEFAULT_BRIGHTNESS := 500` / `TW_MAX_BRIGHTNESS := 2047`、状态栏定位三连（`center` / 50 / 340 / 800）。
-* `TW_INCLUDE_CRYPTO` / `TW_INCLUDE_CRYPTO_FBE` / `TW_INCLUDE_FBE_METADATA_DECRYPT` 全开，`BOARD_USES_QCOM_FBE_DECRYPTION := true`，`BOARD_USES_METADATA_PARTITION := true`。
-* 已移除旧的 `qcom_decrypt` / `qcom_decrypt_fbe` 包与 `init.recovery.qcom_decrypt.rc`（`3433b29`），本分支只走 FBE 路线。
-* `.gitattributes` 强制所有文本文件 `eol=lf`（本仓库在 Windows 上编辑、在 Linux 上构建），并把 `*.bin` / `*.so` / `*.img` / `*.apk`、`prebuilt/Image`，以及两个无扩展名二进制目录 `recovery/root/vendor/firmware_mnt/image/**`（MBN 分段与 .mdt）和 `recovery/root/vendor/bin/**`（qseecomd / keymasterd / `bin/hw/` HAL）显式标为 binary，避免 `text=auto` 逐文件嗅探后在 Windows 检出时改行尾。
-* `system.prop` 只有三行：`ro.adb.secure=0`、`ro.boot.dynamic_partitions=true`、`vendor.gatekeeper.disable_spu=true`。第三个是 gatekeeper 在 recovery 下缺少 SPU 时的必要开关。
-
-### 5.10 ueventd 配置与 task_profiles 的现状（维护性清理）
-
-**ueventd**：设备树只保留 `recovery/root/vendor/etc/ueventd.rc`（10 行，一条 `firmware_directories`），它是 ueventd 在本树上唯一生效的入口（完整入口链见 5.3）。曾被误当作生效配置的 ramdisk 根部 `ueventd.rc`（516 行，随上游初始导入带进来）从未被解析，已删除；删除它**不减少任何设备权限**——那些规则本来就没有生效过，也没有被搬运进有效配置。
-
-**task_profiles.json**：`recovery/root/system/etc/task_profiles.json` 是上游 TWRP 初始导入的 cgroup v1 格式文件（`memory.limit_in_bytes` / `memory.soft_limit_in_bytes` 这类 v1 接口），比 stock 的 Android 16 FileV2 格式（`memory.max` / `memory.low`）更贴合本机 4.19 + cgroup v1 的内核，因此保留文件、只做最小清理：删除了 freezer 相关的 `FreezerState` 属性与 `FreezerFrozen` / `FreezerThawed` profile（它们在 recovery 环境里解析不到可用的 freezer 控制器，永不生效）。
-
-**两层事实，别混为一谈**：
-
-1. **内核层**：`prebuilt/Image` 的内嵌 config 是 `CONFIG_CGROUP_FREEZER=y`（连同 `CONFIG_CGROUPS=y`、`CONFIG_MEMCG=y`、`CONFIG_CPUSETS=y`），内核本身支持 cgroup v1 freezer。`androidboot.memcg=1` 只影响 /dev/memcg 的挂载策略，与 freezer 无关。
-2. **用户态层（recovery）**：libprocessgroup 依赖用户态的 cgroups 控制器注册表（cgroups.json）把 controller 名映射到挂载点；recovery 环境的注册表里没有 v1 freezer（上游 AOSP 的 `cgroups.recovery.json` 只注册 cgroups2），于是日志出现 `Controller freezer is not found` 与 `JoinCgroup: controller freezer is not found`——本树保留的 `Frozen` / `Unfrozen`（JoinCgroup freezer）在这层同样不可达，属于无害空操作。
-3. **动作解析层**：本构建的 libprocessgroup 只实现 `JoinCgroup` / `SetTimerSlack` / `SetAttribute` 三种动作；`SetClamps`（`PerfBoost` / `PerfClamp` 两个 profile 使用）会报 `Unknown profile action: SetClamps`。**这两处 SetClamps 目前仍在文件里**，是否随维护性修复一并删除由独立审查裁决；本文档不宣称「所有失效动作已清理」。
-4. `Dex2OatBootComplete` 这条 AggregateProfile 引用的是另一条 AggregateProfile（`SCHED_SP_BACKGROUND`），在 profile/aggregate 共享的名字空间里是合法引用，不是悬挂引用。
-
-**边界**：以上「哪些动作生效 / 哪些不生效」的结论来自 `log/logcat.txt` 里 logd 应用 profile 时的一次性告警样本（历史快照），只能证明当次启动的行为；将来换 libprocessgroup 或 cgroups.json 后需重新观察。
-
-### 5.11 recovery 式 vendor_boot 兼容（跨槽 / 跨 ROM，2026-11-28）
-
-**背景**：本机没有独立 recovery 分区；Android 12+ 的 AOSP/LineageOS 系 ROM 会把**自己的 recovery ramdisk** 塞进 `vendor_boot`（实测 munch 的 Axion/Android 16 与 LineageOS：vendor ramdisk 19,549,431 B / 19,066,379 B，内容是 `system/bin/recovery`、`system/etc/init/*.rc`、`system/etc/vintf/manifest/boot-service.qti.xml`，不是普通 Android vendor ramdisk）。内核把 boot ramdisk 与 vendor_boot ramdisk 合并：同路径以 boot ramdisk（后解压）为准，但 vendor ramdisk 的**额外文件**会留在 root 里。
-
-**症状**：TWRP 卡在第一屏；`recovery.log` 停在 `=> Processing /etc/recovery.fstab`（正常下一行是 `Reading /etc/recovery.fstab`）；`logcat` 每秒 `Waited one second for android.hardware.boot.IBootControl/default`；`hwservicemanager.disabled=true`；`keystore2` 每 5 s panic，FBE 解不开。
-
-**根因**：
-1. vendor ramdisk 的 `system/etc/init/android.hardware.boot-service.qti.recovery.rc` 声明了 `vendor.boot-qti`（AIDL `android.hardware.boot.IBootControl/default`）。该服务注册不上（`hal_bootctl_default` 无权读 `/misc`），但 servicemanager 已从 recovery manifest 认定该实例「已声明」，TWRP 的 `ProcessFstab → GetSuperPartition → BootControlClient::WaitForService` 进入 `AServiceManager_waitForService()` 的 `while(true)`（`frameworks/native/libs/binder/IServiceManager.cpp`，每秒重试、无超时）。
-2. vendor ramdisk 的 `system/etc/vintf/manifest/boot-service.qti.xml` 是 `<manifest type="device">`，而 hwservicemanager 把 `/system/etc/vintf/manifest/` 当 **framework** fragment 读，整份 framework manifest 解析失败 → `hwservicemanager.disabled=true` 并睡死；所有 HIDL（boot/health/keymaster）一起消失。
-
-**修复**：在 `recovery/root` 放同路径的阴影文件（boot ramdisk 后解压，胜出）：
-- `system/etc/vintf/manifest/boot-service.qti.xml`：`<manifest version="4.0" type="framework">`（空）。hwservicemanager 能解析；且**不要**写 AIDL boot 声明，servicemanager 就不会声明它，TWRP 走 HIDL `boot@1.1` fallback。
-- `system/etc/init/android.hardware.boot-service.qti.recovery.rc`：只有注释，init 不定义 `vendor.boot-qti`，那个注册不上的服务不会启动。
-
-**实测（2026-11-28）**：同一份 `boot.img`（sha256 `F954E8B2…080A5CF5`）在 **b 槽 + stock vendor_boot**、**b 槽 + 全量 ROM vendor_boot**、**a 槽 + 全量 ROM vendor_boot** 三种组合下均正常进 TWRP；另外 `fastboot boot boot_shadow.img`（不写分区、直接使用当前 a 槽的全量 vendor_boot）也在 10 秒内进 TWRP 并完成 FBE 解密，`Waited one second` / `hwservicemanager is not supported` 各 0 条；b 槽实测 `/data` FBE 解密成功（a 槽验证到 keymaster 4.x 就绪后即还原 ROM boot，未等待解密完成）；`hwservicemanager.ready=true`、`hwservicemanager.disabled` 为空、`init.svc.vendor.boot-qti` 为空、`keystore2` / `boot-hal-1-1` / `health-hal-2-1` 全部 running；`Waited one second` / `hwservicemanager is not supported` 各 0 条。测试后 a 槽已还原为原 ROM boot，b 槽保留 TWRP。
-
-**边界**：阴影只针对「recovery 式」vendor_boot（本机 stock/LineageOS/Axion 都是这种）。如果以后遇到真正的 Android vendor ramdisk（带另一版本内核的 `/vendor/lib/modules`、`/vendor/etc/init` 等），仍建议配 stock vendor_boot；不要在没有验证的情况下假设内核模块的 ABI 兼容。
-
----
-
-## 6. 修复索引（症状 → 根因 → 落点）
-
-| 症状 | 根因 | 落点 | 状态 |
-| --- | --- | --- | --- |
-| `Unable to decrypt metadata encryption` | key blob 的 OS/VENDOR patchlevel 与属性不匹配，TA 升级失败（-62 / -38） | `BoardConfig.mk` Encryption 节 | 历史日志实测通过（快照证据，见 5.2） |
-| 设置重启后丢失 / `Unable to find partition for path /mnt/vendor/persist/TWRP` | persist 分区没挂，`TW_PERSIST_DIR` 解析不到分区 | `init.recovery.qcom.rc` `on fs` persist 段 | 已修；历史快照日志里设置从 `/mnt/vendor/persist/TWRP/.twrp_settings` 正常加载 |
-| `/firmware` 挂不上；开机白等一整个超时；qseecomd/TWRP 启动被推迟到 boot 32 s | 等的 `by-name/modem` 不是真实节点（真名 `modem_a`），TWRP 自建的链接来得太晚，且 init action 串行 | `init.recovery.qcom.rc` `on fs` modem 段 + `twrp.flags` `/firmware` 补 `slotselect` | 已修；历史快照日志里 qseecomd 约 2.7 s 启动、`/firmware` 正常挂载 |
-| 只刷 `boot` 后开机卡死、USB 不枚举，ABL 把槽标记 `unbootable` | 目标槽的 `vendor_boot` 是其他 ROM 的完整 Android ramdisk，与 stock-kernel 的 `boot.img` 不配套 | `BoardConfig.mk` Vendor boot 节 + `prebuilt/vendor_boot.img`；刷写时同时刷 `vendor_boot` | 2026-11-15 真机实测：slot B 同时刷入后 YARP 正常启动、FBE 解密成功 |
-| TWRP 卡第一屏；`recovery.log` 停在 `=> Processing /etc/recovery.fstab`；每秒 `Waited one second for android.hardware.boot.IBootControl/default`；`hwservicemanager.disabled=true` | 槽内 `vendor_boot` 是 recovery 式全量 ramdisk，注入 AIDL boot service rc + device VINTF fragment（见 5.11） | 两个阴影文件（`recovery/root/system/etc/vintf/manifest/boot-service.qti.xml` + `recovery/root/system/etc/init/android.hardware.boot-service.qti.recovery.rc`） | 2026-11-28 实测 a/b 槽 + stock/全量 vendor_boot 全部正常进 TWRP；b 槽实测完成 FBE 解密；`fastboot boot` 同镜像已验证 |
-| `/usb_otg` 挂载失败，`Size: 0 B`，`request_module fs-auto` | fstype `auto` 在无介质时直达 `mount(2)` | `twrp.flags` `/usb_otg`（auto → vfat） | 已改，需真实 U 盘验证（至今无介质现场） |
-| `fail to load lib : /vendor/lib64/vendor.awa.wavelib.so`，HAL 每 5 s SIGABRT | ramdisk 缺该库 | 新增 `recovery/root/vendor/lib64/vendor.awa.wavelib.so` | 库仍在，消费者已删除（见 5.8） |
-| HAL `RefBase: incStrongRequireStrong()` abort | 旧 HAL 的 Thread 裸指针所有权与 Android 16 libutils 不兼容 | 曾用 `vibrator/ThreadCompat.cpp` + 专用 `LD_PRELOAD` 缓解 | **随 HAL 一并移除**（5.8） |
-| HAL 死在版本化符号错误上 | 没钉 `LD_LIBRARY_PATH`，stock vendor 覆盖 `/vendor` 后 libbinder.so 压过 recovery 副本 | 曾给 vibratorfeature 补 `setenv LD_LIBRARY_PATH` | 其它 QTI 服务仍保留该 setenv |
-| 触摸在进入 recovery 后约 14 s 完全无响应 | FTS 驱动回退内核内置固件，且与面板版本不一致（tp:28 / host:21）导致整片重刷 | `recovery/root/vendor/firmware/focaltech_ts_fw.bin`（与当前内核内嵌固件同源同哈希） | 已提供文件；历史快照日志里 tp:28/host:28 一致、未重刷 |
-| keymaster/gatekeeper 反复崩溃或找不到服务 | 服务未在本文件声明；缺 `interface ...::IKeymasterDevice default`；缺属性门 | `init.recovery.qcom.rc` service 声明区 + 属性门 | 已修（历史快照日志里两服务均 running） |
-| `QSEECom_start_app` / listener 注册失败 | `/dev/qseecom`、`/dev/ion` 权限不足 | `init.recovery.qcom.rc` `on fs` 的 chmod/chown 两段 | 已修 |
-
----
-
-## 7. 已知问题与限制
-
-* **FDE（全盘加密）不支持**：TWRP 16.0 上游明确该分支不提供 FDE 解密；本树只保留 FBE 路线，旧的 `qcom_decrypt` 相关包与 rc 均已移除。
-* **无 AIDL 振动 HAL**：见 5.8。基础振动可用（走内核驱动），命名效果不支持。
-* **`/sys/class/leds/vibrator/activate` 不存在**：历史日志里旧 HAL 会打印 `errno = 2` 后回退；awinic 驱动的真实节点在 `/sys/bus/i2c/drivers/awinic_haptic/` 与 `/sys/class/qcom-haptics/`。
-* **触摸固件与内核绑定**：`focaltech_ts_fw.bin` 必须与 `prebuilt/Image` 内嵌的那份一致（当前 SHA-256 以 8BAF73FD… 开头）。换内核必须同步换这份固件（见 5.6、8.3）。
-* **仍可能出现 `timed out and took ... ms`**：ueventd coldboot 会被触摸固件请求拖慢；只要不再等错节点，就不会再阻塞 init 串行链。
-* **freezer / SetClamps 告警是预期噪音**：见 5.10。`Controller freezer is not found` / `Unknown profile action: SetClamps` 只影响对应 profile 不生效，不影响解密、挂载与 TWRP 功能；`SetClamps` 两处去留待独立审查结论。
-* **大量 permissive avc denial**：recovery 跑在 permissive 下，日志刷屏是正常的；`SELinux : Context u:object_r:... unmapped` 在 persist 挂载时的 restorecon 噪音可忽略。
-* **`preserve` 相关**：`BOARD_ROOT_EXTRA_FOLDERS` 里的 `persist` 只影响 system-as-root 目录布局，与 5.4 的挂载无冲突。
-* **ADB 认证是关闭的**：`system.prop` 的 `ro.adb.secure=0` 让 recovery 的 adbd 不要求 RSA 授权即可连接（日志可见 `ro.adb.secure=0`、`service.adb.root=1`）。这是刻意为之的维护便利，代价是任何能碰到该 recovery 的主机都能开 shell。
-* **特殊版本值是构建期属性，不是设备事实**：`PLATFORM_SECURITY_PATCH=2099-12-31`、`PLATFORM_VERSION=99.87.36` 只进 recovery 镜像的 build.prop，用于骗过 Keymaster 的 patch level 比对；它们不代表系统真实补丁级别，也不要据此推断官方系统的任何行为。
-* **日志的时效边界**：`log/` 下的历史日志只证明当次启动（2026-11-15 快照）；2026-11-28 的干净构建实测（stock 与全量 vendor_boot、a/b 两槽）见 5.11。USB OTG 插盘挂载仍无现场验证（至今无介质）。
-
----
-
-## 8. 验证与自检
-
-### 8.1 刷机后自检
-
+## 8. 验证清单
+### 8.1 构建产物
 ```bash
-adb shell getprop ro.build.version.security_patch        # 期望 2099-12-31
-adb shell getprop ro.vendor.build.security_patch         # 期望 2099-12-31
-adb shell mount | grep -E 'persist|firmware|usb_otg'     # 期望看到 /persist 与 /mnt/vendor/persist
-adb shell ls -l /persist/TWRP/.twrp_settings             # TWRP 设置文件应存在
-adb shell ls -l /vendor/firmware/focaltech_ts_fw.bin     # 触摸固件应在 ramdisk 中
-adb shell dmesg | grep -iE 'fts|focaltech|timed out'     # 观察是否仍有超时与重刷
-adb shell service list | grep -E 'keymaster|gatekeeper'  # 期望两个 HIDL 服务已注册
-adb shell getprop hwservicemanager.ready                 # 期望 true
-adb shell getprop hwservicemanager.disabled              # 期望空
-adb shell getprop init.svc.vendor.boot-qti               # 期望空（AIDL boot 未被 vendor_boot 注入）
-adb shell test ! -e /system/etc/vintf/manifest/boot-service.qti.xml              # OrangeFox 启动后应已清理
-adb shell head -1 /system/etc/init/android.hardware.boot-service.qti.recovery.rc  # 期望只有注释
-```
-
-### 8.2 构建产物自检
-
-```bash
-# boot.img 存在且头部版本为 3
-ls -l out/target/product/munch/boot.img
+ls -l out/target/product/munch/boot.img prebuilt/vendor_boot.img    # vendor_boot 用预编译基线
 unpack_bootimg --boot_img out/target/product/munch/boot.img --header_version 3 --out /tmp/boot
-grep -a twrpfastboot /tmp/boot/kernel_cmdline.txt        # 期望能搜到 twrpfastboot=1
-
-# vendor_boot.img 存在，且 vendor ramdisk 与 stock 基线一致
-ls -l out/target/product/munch/vendor_boot.img
-unpack_bootimg --boot_img out/target/product/munch/vendor_boot.img --out /tmp/vendor_boot
-file /tmp/vendor_boot/vendor_ramdisk                      # gzip，解压后只有 first_stage_ramdisk/fstab.qcom
+grep -a twrpfastboot /tmp/boot/kernel_cmdline.txt    # 期望 twrpfastboot=1
 ```
 
-### 8.3 触摸固件一致性校验（换内核后必做）
-
+### 8.2 启动、FBE 与 persist
 ```bash
-# 1) 取树里的固件哈希
+adb shell getprop ro.build.version.security_patch        # 2099-12-31
+adb shell getprop ro.vendor.build.security_patch         # 2099-12-31
+adb shell getprop ro.build.version.release               # 99.87.36（构建属性）
+adb shell mount | grep -E 'persist|firmware'
+adb shell mount | grep ' /data '                         # 已解密挂载
+adb shell ls -l /persist/Fox/                            # 设置目录
+adb shell getprop hwservicemanager.ready                 # true
+adb shell getprop hwservicemanager.disabled              # 空
+adb shell service list | grep -E 'keymaster|gatekeeper'
+adb shell test ! -e /system/etc/vintf/manifest/boot-service.qti.xml
+adb shell head -1 /system/etc/init/android.hardware.boot-service.qti.recovery.rc
+```
+
+### 8.3 WLAN
+```bash
+adb shell cat /tmp/wifi-start.log
+adb shell ls /sys/class/net/wlan0
+adb shell getprop init.svc.wpa_supplicant
+adb shell /system/bin/wpa_cli -i wlan0 -p /tmp/recovery/sockets status
+adb shell ifconfig wlan0
+adb shell dmesg | grep -iE 'qca6390|wlan|cnss|ipa'
+```
+
+预期：`/tmp/wifi-start.log` 无 `QCA6390 firmware unavailable` / `Timed out waiting for wlan0`；`wpa_cli status` 返回 `wpa_state=COMPLETED` 或 `SCANNING`；`ifconfig wlan0` 能看到 DHCP 地址。
+
+### 8.4 触摸、振动与 MTP
+```bash
+adb shell dmesg | grep -iE 'fts|focaltech|fw version'
+adb shell service list | grep -i vibrator
+```
+
+- 触摸：`fw version in tp` 与 `host` 一致，且没有长时间重刷；
+- 振动：界面点击应触发基础振动；
+- MTP：Windows 应能枚举 MTP 并打开 Internal Storage；`E:[MTP] Failed to start usb driver!` 按第 9 章处理。
+
+### 8.5 触摸固件一致性（换内核后必做）
+```bash
 sha256sum recovery/root/vendor/firmware/focaltech_ts_fw.bin
 # 期望 8baf73fd6221605ef815646b3c08c1c6e16566c71f41f0cf0c8cb371cb1ff0e1
-
-# 2) 在新内核镜像里找到内嵌固件（16 字节特征头 00 00 20 60 00 00 AA 70 ...）
 python3 - <<'PY'
 import hashlib, pathlib
 tree = pathlib.Path('recovery/root/vendor/firmware/focaltech_ts_fw.bin').read_bytes()
-img  = pathlib.Path('prebuilt/Image').read_bytes()
-probe = tree[:16]
-start, hits = 0, []
-while (i := img.find(probe, start)) != -1:
+img = pathlib.Path('prebuilt/Image').read_bytes()
+target = hashlib.sha256(tree).hexdigest()
+hits, start = [], 0
+while True:
+    i = img.find(tree[:16], start)
+    if i < 0:
+        break
     hits.append(i); start = i + 1
 print('candidates:', [hex(h) for h in hits])
-target = hashlib.sha256(tree).hexdigest()
 for h in hits:
     if hashlib.sha256(img[h:h+len(tree)]).hexdigest() == target:
         print('EXACT MATCH at', hex(h))
 PY
 ```
 
-当前状态（本次维护时复验）：`prebuilt/Image`（50628624 B）中恰好 1 处候选，位于 `0x2E8FB60`，哈希一致；旧内核（437487f 之前的 NijikaX 4.19.325，47218712 B）不含该固件。换内核后此结论作废，必须重跑上面的校验。
+当前 `prebuilt/Image`（50628624 B）中恰有 1 处匹配，位于 `0x2E8FB60`；换内核后必须重新执行。
 
----
+## 9. 已知问题与限制
+1. **WLAN 页面「测试联网/DNS」不可用**：按钮调用 `busybox ping`，但当前镜像未打包 busybox，会报 `busybox: inaccessible or not found`。解决办法是在 `vendorsetup.sh` 的 munch 分支设置 `export FOX_USE_BUSYBOX_BINARY=1` 后重新构建。这是 UI 测试按钮的问题，不代表 WLAN 无法连接。
+2. **缺少 `wlan_mac.bin` 时随机 MAC**：QCA6390 初始化可能等待约 12 秒并生成随机 MAC，不同启动之间可能变化。若需要固定 MAC，应补充对应校准文件；文件格式与来源以实际固件为准。
+3. **MTP 日志报错但功能可用**：`E:[MTP] Failed to start usb driver!` 在当前构建中是非致命日志，Windows 仍可枚举 MTP 并访问 Internal Storage。若同时出现 USB 完全不枚举，再按 USB gadget / `sys.usb.config` 排查。
+4. **大量 SELinux permissive denial**：recovery 运行在 permissive 模式下，`avc: denied` 与 `SELinux : Context ... unmapped` 属于正常噪音；不要仅凭这些日志判断功能失败。
+5. **FDE 不支持**：本树只走 FBE 路线；FDE 设备不在当前支持范围。USB OTG 插盘也尚未持续现场验证：`twrp.flags` 已把 `/usb_otg` 固定为 `vfat`，实际兼容性仍以插入介质测试为准。
+6. **build 属性不是设备事实**：`PLATFORM_VERSION=99.87.36`、`PLATFORM_SECURITY_PATCH=2099-12-31` 只用于 recovery 构建和 Keymaster 比较，不代表系统真实版本或安全补丁级别。
 
-## 9. 维护红线（不要踩的坑）
-
-| 不要做 | 原因 |
-| --- | --- |
-| 不要把 `ro.build.version.security_patch` / `ro.vendor.build.security_patch` 写进 `system.prop` | 重复 sysprop 会让构建直接报 `error: found duplicate sysprop assignments`（见 5.2） |
-| 保持 `BOARD_BOOT_HEADER_VERSION := 3` 和 `PRODUCT_BUILD_VENDOR_BOOT_IMAGE := false` | 让 OrangeFox 识别实际 boot 头版本，并沿用预编译 vendor_boot（见 5.1） |
-| 不要在没验证的情况下改动 patch level / 版本覆盖链 | 上游 AOSP 对 `PLATFORM_SECURITY_PATCH` / `PLATFORM_VERSION_LAST_STABLE` 有 `$(error)` 守卫；本树在 TWRP-16 构建里实测直接赋值生效（见 5.2），但换清单/分支后必须重新全量构建验证属性，别假设守卫行为不变 |
-| 不要删 `recovery/root/{system,vendor}/etc/vintf/manifest*.xml` | TWRP 靠它判定 Keymaster 版本（`GetServiceFromManifest` ← `Process_Keymaster_Version`），删了会回退默认判定 |
-| 不要 `git clean -fdx` | `stock/` 是本地素材且被 ignore；树里大量预编译二进制一旦被清掉无法从仓库恢复 |
-| 不要整目录复制 stock 文件进 `recovery/root/` | 只补「确实缺且被引用」的文件。振动效果固件（大量 `*RTP.bin`）就是反例 |
-| 不要伪造 / 随便替换 `focaltech_ts_fw.bin` | 它是真实的分段固件格式，会被真的写进面板；必须与内核内嵌固件一致（见 5.6、8.3） |
-| 不要给 recovery 新增服务时忘了 `disabled` + 属性门 | `on boot` 的 `class_start hal` 只跳过显式 `disabled` 的服务（`system/core/init/builtins.cpp` 的 class_start 实现），否则会在 QSEE 就绪前崩溃重启 |
-| 不要在 `on fs` 里等非 slotselect 的裸节点名 | 见 5.5：`by-name/modem` 是 TWRP 事后创建的，等它只会白等并把整条 init 链堵死 |
-| 不要把 Android 和 TWRP 放在同一个槽 | recovery-as-boot 下同一槽的 boot 只能有一个：ROM 需要它自己的 `boot` + `vendor_boot` 对，TWRP 需要本树 `boot`。用双槽，`fastboot --set-active=a|b` 切换（见 3.2、5.11） |
-| 不要删两个 vendor_boot 阴影文件 | 删了会在配全量 recovery vendor_boot 的槽上卡第一屏：AIDL boot service 与 device VINTF fragment 会重新注入（见 5.11） |
-| 在 `early-init` 清理 `boot-service.qti.xml` | 避免 ROM 注入的 AIDL boot 声明阻塞 recovery，也避免 OrangeFox 重刷清单引用该文件（见 3.2） |
-| 新增 `.so` / 固件 / HAL 二进制后不要忘记 `git add` | 它们不是编译产物，漏提交会让新克隆的构建缺件 |
-
----
-
-## 10. 变更历史（截至本节撰写时的提交快照）
-
-下面按时间顺序列出提交记录。这是理解「为什么现在是这个样子」的最快路径：每个修复都有对应的提交。**注意：本节是撰写时刻的历史快照，不随仓库演进而自动更新**；当前真实状态一律以 `git log` / `git status` 为准。
-
-| # | 提交 | 日期 | 说明 | 影响 |
-| --- | --- | --- | --- | --- |
-| 1 | `1e81b51` | 2026-10-01 | Initial commit | 仓库初始化 |
-| 2 | `987aeda` | 2026-10-01 | init from TeamWin/android_device_xiaomi_munch | 导入上游设备树：绝大部分文件、`prebuilt/Image.gz-dtb`、keymaster/gatekeeper HAL、vibratorfeature HAL |
-| 3 | `3433b29` | 2026-10-01 | 更新设备树以支持小米 Redmi K40S，移除不必要的解密支持 | 改 `BoardConfig.mk` / `device.mk` / `init.recovery.qcom.rc` / `twrp_munch.mk`，移除 qcom_decrypt 路线 |
-| 4 | `475b67b` | 2026-10-02 | 移除不必要的 64 位绑定器支持，调整 boot 镜像构建以支持 recovery-as-boot | 定下 recovery-as-boot |
-| 5 | `f9ad63f` | 2026-10-02 | docs: align README build command with AndroidProducts lunch target | 文档 |
-| 6 | `d602e12` | 2026-10-02 | 修复 vbmeta_system 的 A/B 分区配置；新增 .gitattributes | 换行符规范化 |
-| 7 | `fc41a90` | 2026-10-02 | `TW_DEVICE_VERSION` 改为 `AviderMin` | TWRP 版本串 |
-| 8 | `ea83deb` | 2026-10-02 | .gitignore 新增 `log/` | 忽略日志 |
-| 9 | `62b952e` | 2026-10-02 | 修复 recovery 内的 QTI 安全服务与振动 HAL 依赖 | QTI 服务声明 + 振动 HAL 依赖 |
-| 10 | `a709477` | 2026-10-02 | 删除 `prebuilt/Image.gz-dtb`，新增 `prebuilt/Image` | 内核镜像改名 |
-| 11 | `3f4367c` | 2026-10-02 | `BoardConfig.mk` 改用 `Image` 并更新路径 | 内核命名 |
-| 12 | `81baea0` | 2026-10-02 | 更新 .gitattributes / README / .gitignore | 文档与属性 |
-| 13 | `c89bbbb` | 2026-10-02 | Refactor：rc/fstab/flags 调整 | HAL 二进制从 `system/bin` 移到 `vendor/bin`，补 `keymasterd`、`libkeymasterprovision.so`、`vendor.display.config@1.0.so`、`vendor.qti.hardware.qseecom@1.0.so` |
-| 14 | `d6bf374` | 2026-10-02 | 新增 `TW_FRAMERATE := 120` | 帧率 |
-| 15 | `a9ac5a9` | 2026-10-02 | Refactor：rc/fstab 调整 | 新增 `vendor.display.config@2.0.so` |
-| 16 | `784098a` | 2026-10-02 | 优化初始化过程，提前挂载调制解调器分区以支持密钥管理服务 | modem 提前挂载（后被 5.5 推翻结论） |
-| 17 | `c330069` | 2026-10-02 | 优化调制解调器分区挂载过程，调整等待条件以支持安全服务 | wait 条件调整 |
-| 18 | `2c68df0` | 2026-10-02 | 新增 Qualcomm 安全堆栈的 ueventd 规则 | 新增 `recovery/root/vendor/etc/ueventd.rc` |
-| 19 | `4e7936a` | 2026-10-02 | 优化 ueventd 规则，调整固件目录以支持更快的密钥管理服务 | 固件目录调整 |
-| 20 | `de50261` | 2026-10-02 | Add new keymaster firmware images and metadata files | 新增 27 个 keymaster MBN 分段 |
-| 21 | `a745930` | 2026-10-02 | 更新 Keymaster 补丁级别以支持 FBE 元数据解密 | patch level 第一次调整 |
-| 22 | `145e1e1` | 2026-10-02 | 移除过时的 Keymaster 补丁级别注释，更新系统属性以支持 FBE 元数据解密 | 收敛到最终方案（5.2） |
-| 23 | `c972f34` | 2026-10-03 | Implement structural updates and optimizations | 新增 `vendor.awa.wavelib.so`；修 `init.recovery.qcom.rc` 与 `twrp.flags` |
-| 24 | `c3678b0` | 2026-10-03 | 更新 README，完善设备信息和功能状态，修复 persist 挂载、USB OTG 与触摸固件处理 | 5.4 / 5.7 落地 |
-| 25 | `d2fe0c4` | 2026-10-03 | 禁用振动特性 HAL 服务并调整启动顺序以确保依赖条件满足 | 给 vibratorfeature 加 `disabled` + 属性门 |
-| 26 | `478cb96` | 2026-10-03 | 更新振动 HAL 服务的环境变量设置，以避免版本化符号错误 | 给 vibratorfeature 加 `LD_LIBRARY_PATH` |
-| 27 | `8f681a2` | 2026-10-03 | 新增振动 HAL 兼容库以修复线程所有权问题 | 新增 `vibrator/Android.bp` + `vibrator/ThreadCompat.cpp` |
-| 28 | `6911337` | 2026-10-03 | 更新 README，修正振动 HAL 状态描述，新增 VINTF 清单以支持 AIDL 注册 | 新增 `recovery/root/system/etc/vintf/manifest/vibratorfeature.xml` |
-| 29 | `285450c` | 2026-10-03 | Revert "更新 README…新增 VINTF 清单…" | 回滚 28 的清单 |
-| 30 | `ed4b131` | 2026-10-03 | .gitignore 新增 `.agent-teams/` 与 `%SystemDrive%/` | 忽略 |
-| 31 | `21b56e6` | 2026-10-03 | Refactor code structure | 尝试 QTI 振动器路线：新增 `vendor.qti.hardware.vibrator.service`、`vibrator.default.so`、`libqtivibratoreffect.so`、`vendor.qti.hardware.vibrator.impl.so` 与 `AUDIT_REPORT.md` |
-| 32 | `6745bdf` | 2026-10-03 | Revert "Refactor code structure…" | 回滚 31 的 QTI 振动器路线 |
-| 33 | `7071440` | 2026-10-03 | 移除与小米振动器 HAL 相关的代码和配置文件 | **整体移除振动 HAL 路线**（见 5.8） |
-| 34 | `c95e7c5` | 2026-10-03 | 修复 `/firmware` 挂载失败：等待真实 modem 分区、超时 60 s、`slotselect` | 5.5 落地；同时清掉 `on fs` 里整块振动 sysfs 权限 |
-| 35 | `0129b0d` | 2026-10-03 | Implement code changes to enhance functionality and improve performance | 新增 `recovery/root/vendor/firmware/focaltech_ts_fw.bin`（113092 B，与内核内嵌固件同哈希，见 5.6） |
-| 36 | `437487f` | 2026-10-03 | 更新预构建的镜像文件 | `prebuilt/Image` 换为 50628624 B 的 `4.19.157-perf-ge7d64d2c1baa`（替换 47218712 B 的 NijikaX 4.19.325）；换内核必须重做 8.3 校验 |
-| 37 | `35914ac` | 2026-10-03 | Implement code changes to enhance functionality and improve performance | README 大幅重写（即本节所述口径修正） |
-
-> 上表共 37 个提交，是撰写时的快照。`log/` 里的启动日志对应的构建日期（2026-10-03 18:54）落在 35 号提交与 36 号提交之间：那台构建机当时已换用 4.19.157 内核（版本串与 36 号提交入库的字节一致），但工作树尚未提交。因此日志快照能佐证 4.19.157 内核 + 35 号提交为止的树内容，**不能**证明 36/37 号提交之后的状态。
-
----
-
-## 11. 排障
-
-日志位置：
-
+## 10. 排障
+### 10.1 日志位置
 | 来源 | 位置 | 说明 |
 | --- | --- | --- |
-| TWRP 主日志 | `/tmp/recovery.log`（TWRP 界面里也可以直接复制到存储） | TWRP 自身行为、分区解析 |
-| 内核 | `dmesg` | 分区探测、UFS、FTS 触摸、aw8697 |
-| Android | `logcat` | HAL、keystore2、vold |
+| OrangeFox/TWRP 主日志 | `/tmp/recovery.log`，界面中也可复制到存储 | 分区解析、挂载、解密 |
+| WLAN 启动脚本日志 | `/tmp/wifi-start.log` | QCA6390 固件检查、IPA、驱动、wlan0 等待 |
+| 内核日志 | `dmesg` | 分区探测、UFS、FTS 触摸、awinic、WLAN 驱动 |
+| Android 日志 | `logcat` | HAL、keystore2、vold、MTP |
 
-仓库里保留的历史现场日志（`.gitignore` 忽略，仅本地存在）：`log/dmesg.log`、`log/logcat.txt`、`log/recovery.log`。本文档中引用的 5.2 / 5.4 / 5.5 / 5.6 / 5.8 / 5.10 证据都来自它们。**它们是同一次启动的快照**（构建日期 2026-10-03 18:54，内核 4.19.157-perf-ge7d64d2c1baa，见 §10 的边界说明），只证明当次行为，不证明当前 HEAD；`out/` 构建产物同理，不存在于本仓库。真机复验请按第 8 章清单执行。
+### 10.2 关键字速查
+| 日志关键字 | 含义 / 处理 |
+| --- | --- |
+| `Unable to decrypt metadata encryption` | FBE patch level 或 keymaster 链路异常，见 7.2 |
+| `KeyMint upgraded ... left unchanged` | TA 在本次运行内升级 key blob，通常是正常现象 |
+| `QCA6390 firmware unavailable under /firmware/image` | `/firmware` 未挂载或固件路径不对，检查 7.5 与 modem 槽位 |
+| `Timed out waiting for wlan0` | 驱动/固件/IPA/CNSS 未就绪，先看 `/tmp/wifi-start.log` 和 `dmesg` |
+| `E:[MTP] Failed to start usb driver!` | 当前已知非致命日志，见第 9 章 |
+| `Failed to mount '/firmware'` | `modem` 节点或 `slotselect` 配置问题，见 7.5 |
+| `Waited one second for android.hardware.boot.IBootControl/default` | vendor_boot 注入 AIDL boot 服务，见 7.7 |
+| `hwservicemanager.disabled=true` | vendor_boot 注入 device VINTF fragment，见 7.7 |
+| `Controller freezer is not found` / `Unknown profile action: SetClamps` | recovery task profile 的预期噪音，不影响主要功能 |
+| `busybox: inaccessible or not found` | WLAN 测试按钮缺 busybox，见第 9 章 |
+| `avc: denied` / `SELinux : Context ... unmapped` | permissive 下的正常噪音，先确认实际功能 |
 
-关键字速查：
+### 10.3 常见处置顺序
+1. **WLAN 无法启动**：先看 `/tmp/wifi-start.log` 是否到达 `Timed out waiting for wlan0`；再看 `ls /firmware/image/qca6390/amss20.bin`、`lsmod`/`dmesg` 中的 `qca_cld3`、`/sys/class/net/wlan0`。确认 `wifi-prepare`、`wifi-qrtr`、`wifi-cnss` 服务名没有被打错。
+2. **能扫描但连不上**：用 `wpa_cli -i wlan0 -p /tmp/recovery/sockets status` 看 `wpa_state`；检查 `wpa_supplicant.conf` 的 `pmf` / `sae_pwe`；必要时用 `logcat` 看 supplicant 的关联失败原因。
+3. **能连上但无 IP**：确认 `libnetutils.so` 已打进 recovery（`device.mk` 的 `RECOVERY_LIBRARY_SOURCE_FILES`），再用 `ifconfig wlan0` 和 `dmesg` 检查 DHCP 流程。
+4. **卡第一屏**：检查 `recovery.log` 是否停在 `Processing /etc/recovery.fstab`，以及 `hwservicemanager.disabled`、`Waited one second ...`；对应 7.7 的 vendor_boot 兼容处理。
+5. **设置丢失**：确认 `/persist` 已挂载、`OF_SETTINGS_ROOT_DIRECTORY=/persist`，并查看 `recovery.log` 中关于 persist 的错误。
 
-```
-Unable to decrypt metadata encryption   -> 解密链（见 5.2）
-KeyMint upgraded ... left unchanged     -> TA 运行时升级，正常
-status: -62 / INVALID_ARGUMENT          -> patch level 不匹配（见 5.2）
-Unable to find partition for path       -> TWRP 分区表缺项（见 5.4）
-Failed to mount '/firmware'             -> 节点名/slotselect（见 5.5）
-request_module fs-auto / no fs?         -> fstype auto（见 5.7）
-fw version in tp: , host:               -> 面板固件与内核不一致，会重刷（见 5.6）
-RefBase : incStrongRequireStrong()      -> 旧 HAL Thread 所有权问题（历史，见 5.8）
-CANNOT LINK EXECUTABLE ... ndk_platform -> 缺 AIDL platform-NDK 后端（历史，见 5.8）
-SELinux : Context u:object_r:... unmapped -> persist 挂载时 restorecon 噪音，忽略
-Fatal signal 6                          -> 往上找崩溃点真正的那一行
-request_firmware / firmware_directories -> 固件搜索路径（见 5.3、5.6）
-Controller freezer is not found          -> recovery 未注册 v1 freezer 控制器（见 5.10，预期噪音）
-Unknown profile action: SetClamps       -> libprocessgroup 不支持该动作（见 5.10，去留待裁决）
-Parsing file /system/etc/ueventd.rc     -> ueventd 实际入口链（见 5.3）
-```
+## 11. 维护约定
+1. **只改必须改的**：优先在 `recovery/root/` 内补缺失文件或修改 init 配置；不要为了「看起来完整」整目录复制 stock。
+2. **二进制入库**：新增 `.so`、固件、HAL、`.ko` 后立刻 `git add`，并在 `.gitattributes` 中确认 binary 标记；漏提交会让别人无法构建。
+3. **命名一致**：`kona-wpa-cli.sh`、`/system/lib64/wifi`、`wifi-prepare` / `wifi-qrtr` / `wifi-cnss` 是当前命名。改动任意一个时，同步检查 `BoardConfig.mk` 的 `BOARD_RECOVERY_IMAGE_PREPARE`、`init.recovery.qcom.rc`、`wifi-start.sh` 和 `wpa_cli` wrapper。
+4. **不要写重复 sysprop**：不要把 `ro.build.version.security_patch` / `ro.vendor.build.security_patch` 写进 `system.prop`；`post_process_props.py` 会因重复赋值直接让构建失败。patch level 统一在 `BoardConfig.mk` 的 Encryption 节维护。
+5. **不要动 boot 头与 vendor_boot 基线**：保持 `BOARD_BOOT_HEADER_VERSION := 3`、`PRODUCT_BUILD_VENDOR_BOOT_IMAGE := false`；改之前先确认 OrangeFox 的运行时读取逻辑。
+6. **槽位纪律**：recovery-as-boot 下 Android 与 OrangeFox 不能同槽共存；任何刷写说明都要先确认 `current-slot`，不要假设当前槽位。
+7. **内核与触摸固件绑定**：换 `prebuilt/Image` 必须重跑 8.5 的固件一致性校验；不匹配的固件会导致触摸异常或面板重刷。
+8. **先构建后发布**：至少完成 `mka bootimage` 并检查产物结构；有条件时按第 8 章逐项真机验证。不要把「历史日志里正常」当成当前 HEAD 的发布依据。
+9. **文档同步**：行为、命名、构建参数变化时同步更新本 README；不要恢复旧版的提交流水账结构。不要 `git clean -fdx`，它会删除 `stock/`、`log/` 等本地素材和未跟踪的预编译文件，且无法从仓库恢复。
 
----
+## 12. 许可证与致谢
+- 本仓库采用 **GPL-2.0**，详见 [LICENSE](LICENSE)。
+- 感谢以下上游项目和贡献者：
+  - [TeamWin/android_device_xiaomi_munch](https://github.com/TeamWin/android_device_xiaomi_munch)：原始设备树；
+  - [SebaUbuntu/android_device_generator-twrp](https://github.com/SebaUbuntu/android_device_generator-twrp)：设备树骨架；
+  - [TWRP-Test/platform_manifest_twrp_aosp](https://github.com/TWRP-Test/platform_manifest_twrp_aosp)：TWRP 16.0 清单参考；
+  - [lingqiqi5211/twrp_device_xiaomi_sm8750](https://github.com/lingqiqi5211/twrp_device_xiaomi_sm8750)：persist 挂载思路；
+  - [OrangeFox Recovery](https://gitlab.com/OrangeFox) 的 `fox_16.0_wifidev` 分支：WLAN 版 Recovery。
 
-## 12. 许可与致谢
-
-* 本仓库：GPL-2.0，见 [LICENSE](LICENSE)。
-* [TeamWin/android_device_xiaomi_munch](https://github.com/TeamWin/android_device_xiaomi_munch)（原始设备树）。
-* [SebaUbuntu android_device_generator-twrp](https://github.com/SebaUbuntu/android_device_generator-twrp)（骨架）。
-* [TWRP-Test/platform_manifest_twrp_aosp](https://github.com/TWRP-Test/platform_manifest_twrp_aosp)（TWRP 16.0 清单）。
-* [lingqiqi5211/twrp_device_xiaomi_sm8750@aaa74ed](https://github.com/lingqiqi5211/twrp_device_xiaomi_sm8750/commit/aaa74ed11b18d69a4ba17976803f184b66ab1517)（persist 挂载思路）。
-
-**预编译二进制的来源与许可（待补信息，非结论）**：`recovery/root/vendor/` 下的 QTI 安全栈二进制（qseecomd、keymasterd、keymaster/gatekeeper HAL、`lib64/` 下的 QTI 库）、MBN 分段（`firmware_mnt/image/`）、`vendor.awa.wavelib.so` 与两份固件，多数随上游 TeamWin 设备树初始导入带入，部分与本地 `stock/` 转储逐字节相同（`aw8697_haptic.bin`、`vendor.awa.wavelib.so`）。这些文件在各自上游的许可与来源版本**尚未逐个核实并记录**（QTI 组件通常为 BSD-3-Clause / Qualcomm 授权，但未经本仓库验证）。这是一个已知的记录缺口：任何分发前需要逐 blob 补齐「来源仓库 / 提交 / 许可」三项；在此之前本文档不对它们的许可状态做任何断言，也不改动仓库现有的 GPL-2.0 整体声明。
-
+> **预编译二进制的来源与许可**：`recovery/root/vendor/` 下的 QTI 安全栈（qseecomd、keymasterd、keymaster/gatekeeper HAL、QTI 库）、MBN 分段、`vendor.awa.wavelib.so` 与两份固件多数随上游设备树导入，部分与本地 stock 转储逐字节相同。它们的逐文件来源、提交和许可尚未全部核实；分发前应按文件补齐来源与许可记录。在完成核实前，本文不对这些 blob 的许可状态作额外断言，也不改变仓库整体的 GPL-2.0 声明。
