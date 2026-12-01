@@ -149,7 +149,7 @@ fastboot flash vendor_boot prebuilt/vendor_boot.img
 补充说明：
 
 - `stock/` 与 `log/` 是本地调试素材，已被 `.gitignore` 忽略，不属于仓库交付内容；不要用 `git clean -fdx` 清理工作树。
-- `.gitattributes` 强制文本文件 `eol=lf`，并把 `*.bin`、`*.so`、`*.img`、`*.ko`、`prebuilt/Image`、`recovery/root/vendor/firmware_mnt/image/**`、`recovery/root/vendor/bin/**` 标为 binary，避免 Windows 检出时改坏预编译文件。
+- `.gitattributes` 强制文本文件 `eol=lf`，并把 `*.bin`、`*.so`、`*.img`、`*.apk`、`*.ko`、`prebuilt/Image`、`recovery/root/vendor/firmware_mnt/image/**`、`recovery/root/vendor/bin/**` 标为 binary，避免 Windows 检出时改坏预编译文件。
 - `recovery/root/` 目前约有 100 多个文件，其中相当一部分是无扩展名的预编译二进制，新增时不要忘记 `git add`。
 
 ## 6. WLAN 实现
@@ -323,8 +323,8 @@ mount vfat /dev/block/bootdevice/by-name/modem${ro.boot.slot_suffix} /firmware r
 ### 8.1 构建产物
 ```bash
 ls -l out/target/product/munch/boot.img prebuilt/vendor_boot.img    # vendor_boot 用预编译基线
-unpack_bootimg --boot_img out/target/product/munch/boot.img --header_version 3 --out /tmp/boot
-grep -a twrpfastboot /tmp/boot/kernel_cmdline.txt    # 期望 twrpfastboot=1
+python3 system/tools/mkbootimg/unpack_bootimg.py --boot_img out/target/product/munch/boot.img --out /tmp/boot | grep -i 'command line'
+# 期望输出包含 command line args: twrpfastboot=1；magiskboot unpack 会显示 CMDLINE [ twrpfastboot=1]
 ```
 
 ### 8.2 启动、FBE 与 persist
@@ -345,7 +345,7 @@ adb shell head -1 /system/etc/init/android.hardware.boot-service.qti.recovery.rc
 ### 8.3 WLAN
 ```bash
 adb shell cat /tmp/wifi-start.log
-adb shell ls /sys/class/net/wlan0
+adb shell ls -d /sys/class/net/wlan0
 adb shell getprop init.svc.wpa_supplicant
 adb shell /system/bin/wpa_cli -i wlan0 -p /tmp/recovery/sockets status
 adb shell ifconfig wlan0

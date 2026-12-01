@@ -94,7 +94,7 @@ BOARD_USES_QCOM_FBE_DECRYPTION := true
 # build of this tree (log/recovery.log shows ro.build.version.security_patch
 # = 2099-12-31 and ro.build.version.release = 99.87.36). These are build-time
 # props used to satisfy the Keymaster patch-level comparison during FBE
-# metadata decryption (README 5.2); they are NOT the device's real patch
+# metadata decryption (README 7.2); they are NOT the device's real patch
 # level. VENDOR_SECURITY_PATCH feeds ro.vendor.build.security_patch via
 # build/make/core/sysprop_config.mk. If the upstream manifest/branch changes,
 # re-verify that these assignments still win (upstream AOSP guards

@@ -75,7 +75,7 @@ TW_INCLUDE_FBE_METADATA_DECRYPT := true
 BOARD_USES_METADATA_PARTITION := true
 
 # Platform
-# Version/patch-level override strategy (see README 5.2 for the full story):
+# Version/patch-level override strategy (see README 7.2 for the full story):
 # - The effective assignments live in BoardConfig.mk's Encryption section:
 #   PLATFORM_SECURITY_PATCH / VENDOR_SECURITY_PATCH there are what end up in
 #   ro.build.version.security_patch / ro.vendor.build.security_patch
@@ -94,4 +94,3 @@ BOARD_USES_METADATA_PARTITION := true
 #   ro.build.version.release) for the Keymaster patch-level comparison; it is
 #   a build-time value, not a statement about the device.
 PLATFORM_VERSION := 99.87.36
-
