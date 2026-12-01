@@ -14,8 +14,8 @@ if [ ! -d /sys/class/net/wlan0 ]; then
     ln -sfn qca6390/WCNSS_qcom_cfg.ini "$config_dir/WCNSS_qcom_cfg.ini"
     # WLAN probe needs the IPA SMMU configuration from the IPA driver.
     printf 1 > /dev/ipa
-    setprop ctl.start munch-wifi-qrtr
-    setprop ctl.start munch-wifi-cnss
+    setprop ctl.start wifi-qrtr
+    setprop ctl.start wifi-cnss
     if [ ! -d /sys/module/wlan ]; then
         insmod /system/lib/modules/qca_cld3_qca6390.ko
     fi

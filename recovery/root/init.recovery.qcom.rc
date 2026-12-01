@@ -157,29 +157,29 @@ on boot
 
 # The OrangeFox WLAN page requests driver and supplicant startup on demand.
 on property:sys.fox.wlan.up=1
-    start munch-wifi-prepare
+    start wifi-prepare
     setprop sys.fox.wlan.up 0
 
-service munch-wifi-qrtr /system/bin/qrtr-ns -f
+service wifi-qrtr /system/bin/qrtr-ns -f
     class late_start
     user root
     capabilities NET_BIND_SERVICE
     disabled
     oneshot
-    setenv LD_LIBRARY_PATH /system/lib64/munch-wifi
+    setenv LD_LIBRARY_PATH /system/lib64/wifi
     seclabel u:r:recovery:s0
 
-service munch-wifi-cnss /system/bin/sh /system/bin/wifi-cnss-start.sh
+service wifi-cnss /system/bin/sh /system/bin/wifi-cnss-start.sh
     class late_start
     user root
     capabilities SYS_ADMIN NET_ADMIN NET_RAW
     namespace mnt
     disabled
     oneshot
-    setenv LD_LIBRARY_PATH /system/lib64/munch-wifi
+    setenv LD_LIBRARY_PATH /system/lib64/wifi
     seclabel u:r:recovery:s0
 
-service munch-wifi-prepare /system/bin/sh /system/bin/wifi-start.sh
+service wifi-prepare /system/bin/sh /system/bin/wifi-start.sh
     class late_start
     user root
     group root radio wifi net_raw net_admin
