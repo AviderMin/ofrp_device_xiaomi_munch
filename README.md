@@ -297,6 +297,8 @@ mount vfat /dev/block/bootdevice/by-name/modem${ro.boot.slot_suffix} /firmware r
 
 **改动前必须验证**：换内核（替换 `prebuilt/Image`）后，内嵌固件可能变化。此时必须重新从新镜像里提取固件并替换 `recovery/root/vendor/firmware/focaltech_ts_fw.bin`，否则两者版本不一致，副作用与「不提供文件」一样甚至更糟。提取校验命令见第 8 章。
 
+`postrecoveryboot.sh` 在主界面前检查当前启动的 FocalTech 日志。若固件任务仍在运行，就等待结束，最多 20 秒。没有活动的任务时直接进入主界面。
+
 ### 5.7 USB OTG
 
 **症状**：`Unable to mount '/usb_otg'`，`/usb_otg Size: 0 B`，内核有 `request_module fs-auto succeeded, but still no fs?`。
