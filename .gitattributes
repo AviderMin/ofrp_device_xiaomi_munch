@@ -9,9 +9,15 @@
 *.img   binary
 *.ko    binary
 *.apk   binary
+*.png   binary
 # The kernel payload is named exactly "Image" (no extension), so text=auto cannot
 # classify it by suffix; mark the path explicitly.
 prebuilt/Image binary
+
+# Extensionless WLAN/QRTR binaries and segmented IPA firmware files.
+recovery/root/system/bin/cnss-daemon binary
+recovery/root/system/bin/qrtr-ns binary
+recovery/root/system/etc/firmware/ipa_* binary
 
 # The split-MBN TrustZone images (.mdt/.b00..b07) carry no recognised binary
 # suffix either, and text=auto would otherwise inspect them file by file. They

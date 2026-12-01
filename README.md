@@ -8,8 +8,8 @@
 
 - QCA6390 内核驱动、固件与配置文件；
 - CNSS / QRTR / IPA 组件；
-- `wpa_supplicant` 的 init 服务与 `wpa_cli` wrapper；
-- DHCP 所需的 `libnetutils.so` 等 recovery 库。
+- `wpa_supplicant` 的 init 服务、`wpa_cli` wrapper 与 `dhcptool`（`kona-dhcptool.sh`）DNS wrapper；
+- DHCP / 云挂载所需的 `libnetutils.so`、`fox_cloud_mount_rclone`、`fox_cloud_mount_fusermount3` 与 `busybox` 等 recovery 组件。
 
 > **重要口径**：本分支的 supplicant 使用**未修改的 AOSP `wpa_supplicant_8`**，**没有 WPA3 兼容补丁**。WPA3 SAE 能力来自标准 supplicant 配置（`pmf=1`、`sae_pwe=2`），并已在真机上验证过关联与 DHCP，详见第 6 章。
 
@@ -57,13 +57,15 @@
 | A/B + 动态分区 | 支持 `slotselect`、`fastbootd`、virtual A/B OTA 相关配置 |
 | FBE metadata 解密 | `TW_INCLUDE_CRYPTO`、`TW_INCLUDE_CRYPTO_FBE`、`TW_INCLUDE_FBE_METADATA_DECRYPT` 全开 |
 | QTI 安全服务 | qseecomd、keymaster 4.0、gatekeeper 1.0 由 recovery init 自行声明 |
-| WLAN（QCA6390） | OrangeFox WLAN 页面按需启动；WPA3 SAE 已实测可关联并取得 DHCP 地址；WPA2 走标准 supplicant 路径，未单独在本次验证 |
-| MTP / ADB / fastbootd | USB gadget 配置见 `init.recovery.usb.rc`；MTP 在 Windows 可访问 Internal Storage |
+| WLAN（QCA6390） | OrangeFox WLAN 页面按需启动；WPA3 SAE 已实测可关联并取得 DHCP 地址；`kona-dhcptool.sh` 同步写入 `/etc/resolv.conf`，配合 `FOX_USE_BUSYBOX_BINARY=1` 与 `rclone`/`fusermount3` 支撑联网测试与 NAS 挂载 |
+| MTP / ADB / fastbootd | `TW_EXCLUDE_DEFAULT_USB_INIT := true` 避免与内置 `init.rc` 冲突；`init.recovery.usb.rc` 默认开启无鉴权 ADB，支持 `mtp` / `mtp,adb` 与 `none` 清理 |
 | USB OTG | `twrp.flags` 中固定 `vfat`，避免无介质时请求不存在的 `fs-auto` 模块；插盘场景仍建议实测 |
 | 触摸 | FocalTech 固件随 ramdisk 提供，`postrecoveryboot.sh` 在主界面前等待固件任务（最多 20 秒） |
-| 振动 | 自带 `munch-recovery-vibrator` HIDL 1.2 服务，通过 Awinic `awinic_haptic` sysfs 提供基础点击振动 |
+| 振动 | 自带 `kona-recovery-haptics` HIDL 1.2 服务，通过 Awinic `awinic_haptic` sysfs 提供基础点击振动 |
+| 电池 / 温控 | 自带 `kona-recovery-health` AIDL 4 Health HAL（避免每秒查询 AIDL 失败刷屏）；`TW_CUSTOM_CPU_TEMP_PATH` 指向 `thermal_zone1`（`cpu-0-0-usr`） |
+| 手电筒 | `fox_munch.mk` 显式指定 `OF_FL_PATH1`/`OF_FL_PATH2` 为 `/sys/class/leds/led:torch_0` 与 `/sys/class/leds/led:switch_0`，避免命中默认 `flashlight` 节点 |
 | 备份 / 分区工具 | 快速备份列表 `/boot;/data;`，启用分区工具与 `dmctl` |
-| 设置持久化 | OrangeFox 设置根目录设为 `/persist`，避免受 `/data` 的 F2FS checkpoint 回滚影响 |
+| 设置持久化 | `OF_SETTINGS_ROOT_DIRECTORY := /persist` 与 `OF_ALLOW_EARLY_SETTINGS_LOAD := 1`，开机提前读取设置并避开 `/data` 状态影响；格式化 Data 后自动清理 `/metadata`；`recovery.fstab` 中 `/data` 已去掉 `checkpoint=fs`，避免 recovery 下以 `checkpoint=disable` 挂载导致 MTP/拷入文件重启回滚（Android OS 仍使用系统自身的 vendor fstab） |
 
 > **FDE 不支持**：TWRP/OrangeFox 16.0 的 FDE 解密路线未纳入本树，本设备树只保留 FBE。若遇到 FDE 设备或旧固件，请先确认上游支持情况，不要套用本文的 FBE 结论。
 
@@ -125,20 +127,21 @@ fastboot flash vendor_boot prebuilt/vendor_boot.img
 ## 5. 仓库结构
 ```
 .
-├── Android.mk / AndroidProducts.mk   构建入口与产品注册
+├── Android.mk / AndroidProducts.mk   构建入口、产品注册与 BOARD_RECOVERY_IMAGE_PREPARE 钩子
 ├── BoardConfig.mk / device.mk        板级与产品配置（平台、内核、分区、AVB、加密、recovery 库）
 ├── twrp_munch.mk / fox_munch.mk      lunch 目标与 OrangeFox 配置（维护者、WLAN、设置目录）
 ├── vendorsetup.sh / system.prop      构建环境变量与 recovery 属性
 ├── fox_16.0_wifi.xml                 局部清单（bootable/Recovery → fox_16.0_wifidev）
 ├── prebuilt/                         Image（50628624 B）、vendor_boot.img（1622016 B）
-├── vibrator/                         munch-recovery-vibrator（HIDL 1.2 振动服务）
+├── haptics/                          kona-recovery-haptics（HIDL 1.2 振动服务）
+├── health/                           kona-recovery-health（AIDL 4 Health HAL 服务）
 └── recovery/root/                    recovery ramdisk 覆盖层
     ├── init.recovery.qcom.rc         挂载链、QTI 安全服务、WLAN 服务与属性门
-    ├── init.recovery.usb.rc          USB gadget / adb / fastbootd / MTP
+    ├── init.recovery.usb.rc          USB gadget / MTP（与内置 init.rc 互补，默认开启 ADB）
     ├── system/bin/                   cnss-daemon、qrtr-ns、wifi-start.sh、wifi-cnss-start.sh、
-    │                                 kona-wpa-cli.sh、postrecoveryboot.sh
+    │                                 kona-wpa-cli.sh、kona-dhcptool.sh、postrecoveryboot.sh
     ├── system/etc/                   recovery.fstab、twrp.flags、task_profiles.json、event-log-tags、
-    │                                 init/（boot-service 阴影）、vintf/manifest.xml、firmware/
+    │                                 init/（boot-service 阴影）、vintf/（framework + kona-health.xml）、firmware/
     ├── system/lib/modules/           qca_cld3_qca6390.ko
     ├── system/lib64/wifi/            QMI/QRTR/CNSS 用户态库
     ├── twres/images/Default/About/   维护者头像资源
@@ -148,8 +151,8 @@ fastboot flash vendor_boot prebuilt/vendor_boot.img
 
 补充说明：
 
-- `stock/` 与 `log/` 是本地调试素材，已被 `.gitignore` 忽略，不属于仓库交付内容；不要用 `git clean -fdx` 清理工作树。
-- `.gitattributes` 强制文本文件 `eol=lf`，并把 `*.bin`、`*.so`、`*.img`、`*.apk`、`*.ko`、`prebuilt/Image`、`recovery/root/vendor/firmware_mnt/image/**`、`recovery/root/vendor/bin/**` 标为 binary，避免 Windows 检出时改坏预编译文件。
+- `stock/` 与 `log/` 是本地调试素材，已被 `.gitignore` 忽略，不属于仓库交付内容；根目录临时解包产物 `/kernel` 与 `/*.cpio` / `/*.img` 同样被忽略，不要用 `git clean -fdx` 清理工作树。
+- `.gitattributes` 强制文本文件 `eol=lf`，并把 `*.bin`、`*.so`、`*.img`、`*.apk`、`*.ko`、`*.png`、`prebuilt/Image`、`cnss-daemon`、`qrtr-ns`、`ipa_*`、`recovery/root/vendor/firmware_mnt/image/**`、`recovery/root/vendor/bin/**` 标为 binary，避免 Windows 检出时改坏预编译文件。
 - `recovery/root/` 目前约有 100 多个文件，其中相当一部分是无扩展名的预编译二进制，新增时不要忘记 `git add`。
 
 ## 6. WLAN 实现
@@ -162,10 +165,10 @@ OrangeFox WLAN 页面
   └─ setprop sys.fox.wlan.up 1
        └─ init: on property:sys.fox.wlan.up=1 → start wifi-prepare；setprop sys.fox.wlan.up 0
             └─ wifi-start.sh
-                 ├─ 检查 /firmware/image/qca6390/amss20.bin，创建 WCNSS_qcom_cfg.ini 软链
-                 ├─ printf 1 > /dev/ipa；start wifi-qrtr；start wifi-cnss
+                 ├─ 检查 /firmware/image/qca6390/amss20.bin（若未挂载则尝试只读挂载当前槽位 modem）
+                 ├─ 创建 WCNSS_qcom_cfg.ini 软链，写 /dev/ipa，start wifi-qrtr & wifi-cnss 并等待就绪
                  ├─ insmod /system/lib/modules/qca_cld3_qca6390.ko
-                 ├─ 等待 /sys/class/net/wlan0（20 × 0.25 s）
+                 ├─ 等待 /sys/class/net/wlan0（60 × 0.25 s = 15 s）
                  ├─ 创建 /tmp/recovery/sockets（属组 wifi、0770）
                  └─ start wpa_supplicant
 ```
@@ -177,13 +180,14 @@ OrangeFox WLAN 页面
 | --- | --- | --- |
 | QCA6390 驱动 | `recovery/root/system/lib/modules/qca_cld3_qca6390.ko` | 由 `wifi-start.sh` 用 `insmod` 加载 |
 | WCNSS 配置 / IPA 固件 | `recovery/root/system/etc/firmware/wlan/qca_cld/qca6390/WCNSS_qcom_cfg.ini`、`ipa_fws.*`、`ipa_uc.*` | WCNSS 配置通过软链被驱动读取；IPA 固件供 IPA 驱动初始化 |
-| `wifi-start.sh` | `recovery/root/system/bin/wifi-start.sh` | 总启动脚本：固件检查、IPA、CNSS/QRTR、驱动、等待 wlan0、启动 supplicant |
+| `wifi-start.sh` | `recovery/root/system/bin/wifi-start.sh` | 总启动脚本：固件检查与补挂、IPA、CNSS/QRTR 就绪等待、驱动、等待 wlan0（15 s）、启动 supplicant |
 | `wifi-cnss-start.sh` | `recovery/root/system/bin/wifi-cnss-start.sh` | 在私有 mount namespace 中启动 `cnss-daemon` |
-| `kona-wpa-cli.sh` | `recovery/root/system/bin/kona-wpa-cli.sh` | 首次 `SCAN` 时等待控制 socket 就绪，然后转给 `wpa_cli.real` |
+| `kona-wpa-cli.sh` | `recovery/root/system/bin/kona-wpa-cli.sh` | 带 `-i <iface> -p <dir>` 调用且 WLAN 启动或 `wpa_supplicant` 激活时等待控制 socket 就绪（最多 16 s），否则立即转给 `wpa_cli.real` |
+| `kona-dhcptool.sh` | `recovery/root/system/bin/kona-dhcptool.sh` | 包装 `/system/bin/dhcpdbg`，拿到租约后同步设置 `net.<iface>.*` 并原子写入 `/etc/resolv.conf` |
 | `wpa_supplicant` 服务 | `init.recovery.qcom.rc` 的 `service wpa_supplicant` | 以 `-Dnl80211 -i wlan0 -O/tmp/recovery/sockets` 启动 |
 | 用户态库 | `recovery/root/system/lib64/wifi/*.so` | QRTR、QMI、CNSS 等库；服务通过 `LD_LIBRARY_PATH=/system/lib64/wifi` 查找 |
 | `wpa_supplicant.conf` | `recovery/root/vendor/etc/wifi/wpa_supplicant.conf` | `ctrl_interface`、`pmf=1`、`sae_pwe=2` 等 |
-| `libnetutils.so` | `device.mk` 的 `RECOVERY_LIBRARY_SOURCE_FILES` | `dhcptool` 依赖它完成 DHCP |
+| `libnetutils.so` / `busybox` / NAS | `device.mk` 与 `vendorsetup.sh` | `dhcpdbg` 依赖 `libnetutils.so`；`FOX_USE_BUSYBOX_BINARY=1` 支撑联网测试；`fox_cloud_mount_rclone` 与 `fox_cloud_mount_fusermount3` 支撑 NAS |
 
 `init.recovery.qcom.rc` 中的三个关键服务名称为：
 
@@ -191,24 +195,30 @@ OrangeFox WLAN 页面
 - **`wifi-qrtr`**：启动 `/system/bin/qrtr-ns -f`；
 - **`wifi-cnss`**：启动 `wifi-cnss-start.sh`，再 exec `cnss-daemon`。
 
-> 命名必须保持一致：`wifi-start.sh` 通过 `setprop ctl.start wifi-qrtr` / `wifi-cnss` 拉起服务；服务名改动时同步 `init.recovery.qcom.rc` 与 `wifi-start.sh`，脚本名改动时同步 `BoardConfig.mk` 的 `BOARD_RECOVERY_IMAGE_PREPARE`。
+> 命名必须保持一致：`wifi-start.sh` 通过 `setprop ctl.start wifi-qrtr` / `wifi-cnss` 拉起服务；服务名改动时同步 `init.recovery.qcom.rc` 与 `wifi-start.sh`，脚本名改动时同步 `Android.mk` 的 `BOARD_RECOVERY_IMAGE_PREPARE`。
 
-### 6.4 wpa_cli wrapper
-OrangeFox 首次扫描可能早于 supplicant 创建控制 socket。`kona-wpa-cli.sh` 只在参数恰好为 `-i wlan0 -p /tmp/recovery/sockets SCAN` 时等待 socket（最多 20 × 0.25 s），随后无条件 `exec /system/bin/wpa_cli.real "$@"`。构建时 `BoardConfig.mk` 的 `BOARD_RECOVERY_IMAGE_PREPARE` 会：
+### 6.4 wpa_cli 与 dhcptool wrapper
+OrangeFox 在启动 supplicant 后的首次命令（`STATUS` 或 `SCAN`）可能早于控制 socket 创建，而上游 `orangefox.mk` 默认将 `/system/bin/dhcptool` 软链到 AOSP `dhcpdbg`（仅设置 `net.<iface>.dns1`/`dns2`，不生成 `/etc/resolv.conf`）。由于 `Android.mk` 在 `bootable/recovery/orangefox.mk` 之后解析，设备树在 `Android.mk` 的 `BOARD_RECOVERY_IMAGE_PREPARE` 中幂等完成替换：
 
 ```make
-cp -fp "$(TARGET_OUT_VENDOR_EXECUTABLES)/wpa_cli" "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/wpa_cli.real"
-mv -f "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/kona-wpa-cli.sh" "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/wpa_cli"
+rm -f "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/dhcptool" && \
+    cp -fp "$(DEVICE_PATH)/recovery/root/system/bin/kona-dhcptool.sh" "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/dhcptool" && \
+    rm -f "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/kona-dhcptool.sh" && \
+    chmod 0755 "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/dhcptool";
+cp -fp "$(TARGET_OUT_VENDOR_EXECUTABLES)/wpa_cli" "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/wpa_cli.real" && \
+    cp -fp "$(DEVICE_PATH)/recovery/root/system/bin/kona-wpa-cli.sh" "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/wpa_cli" && \
+    rm -f "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/kona-wpa-cli.sh" && \
+    chmod 0755 "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/wpa_cli" "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/wpa_cli.real";
 ```
 
-也就是说：**源码里的脚本名是 `kona-wpa-cli.sh`，镜像里安装为 `wpa_cli`；真正的上游 CLI 是 `wpa_cli.real`**。排障时应检查 `/system/bin/wpa_cli` 是否为 wrapper、`/system/bin/wpa_cli.real` 是否存在。
+也就是说：源码里的 `kona-wpa-cli.sh` 与 `kona-dhcptool.sh` 在镜像内分别安装为 `/system/bin/wpa_cli` 与 `/system/bin/dhcptool`，上游原生二进制分别是 `wpa_cli.real` 与 `dhcpdbg`。因直接从 `$(DEVICE_PATH)` 拷贝并清理临时文件，增量构建可重复执行。
 
 ### 6.5 WPA3 与已知边界
 - `wpa_supplicant.conf` 使用 `pmf=1`、`sae_pwe=2`，标准 AOSP supplicant 可以处理 WPA3-SAE。
 - **本分支没有 WPA3 兼容补丁**；如果替换 supplicant、切换 Recovery 分支或更换驱动固件，必须重新验证 WPA3 关联和 DHCP。
 - 已实测 WPA3 SAE 可完成关联并获得 DHCP 地址，但具体 AP、频段和驱动固件组合仍以实际设备为准。
-- 缺少 `wlan_mac.bin` 时，QCA6390 初始化可能等待约 12 秒并生成随机 MAC，不同启动之间可能变化；这是当前已知限制，不是 WLAN 启动脚本死循环。
-- OrangeFox WLAN 页面的「测试联网/DNS」按钮会调用 `busybox ping`，而当前镜像**未打包 busybox**，会报 `busybox: inaccessible or not found`。若需要该功能，在 `vendorsetup.sh` 的 munch 分支加入 `export FOX_USE_BUSYBOX_BINARY=1` 后重新构建即可；这不影响实际的 WLAN 关联和 DHCP。
+- 缺少 `wlan_mac.bin` 时，QCA6390 初始化可能等待约 12 秒并生成随机 MAC，不同启动之间可能变化；`wifi-start.sh` 已将 `wlan0` 等待时间放宽至 15 秒，因此这不属于启动脚本死循环。
+- `vendorsetup.sh` 已启用 `FOX_USE_BUSYBOX_BINARY=1` 且 `kona-dhcptool.sh` 会写入 `/etc/resolv.conf`，WLAN 页面的「测试联网/DNS」按钮可直接调用 `busybox ping` 探测连通性与域名解析。
 
 ## 7. 关键技术
 ### 7.1 recovery-as-boot 与 boot 镜像头
@@ -238,7 +248,7 @@ VENDOR_SECURITY_PATCH := $(PLATFORM_SECURITY_PATCH)
 
 其他 FBE 相关配置：
 
-- `TW_SKIP_ADDITIONAL_FSTAB := true`：避免 ROM fstab 的 F2FS `age_extent_cache` 等新选项传给原厂 4.19 内核；保留 `recovery.fstab` 中 `inlinecrypt` 和 wrapped key 参数。
+- `TW_SKIP_ADDITIONAL_FSTAB := true`：避免 ROM fstab 的 F2FS `age_extent_cache` 等新选项传给原厂 4.19 内核；保留 `recovery.fstab` 中 `inlinecrypt` 和 wrapped key 参数，并刻意移除 `/data` 上的 `checkpoint=fs`：当当前槽位未被 Android OS 标记为 `successful` 时，recovery 内 `fs_mgr` 若见到 `checkpoint=fs` 会追加 `checkpoint=disable` 挂载 `/data`，且 recovery 不会提交 checkpoint，导致在 recovery 期间经 MTP / `adb push` 写入 `/sdcard`（`/data/media/0`）或 `/data` 的文件在重启后被 F2FS 回滚丢失（Android OS 仍使用 `/vendor/etc/fstab.qcom`，OTA checkpoint 不受影响）。
 - `TW_USE_FSCRYPT_POLICY := 2`：Android 13 固件的 fscrypt policy v2；TWRP 只有取值恰好为 `1` 时才选 v1。
 - 备份 key blob：在刷回官方系统或改回官方 boot 之前，建议自行备份 `/metadata/vold/metadata_encryption/` 下的 key blob，避免不可逆的升级影响。
 
@@ -263,10 +273,10 @@ on property:hwservicemanager.ready=true && property:vendor.sys.listeners.registe
 
 `vendor.sys.listeners.registered` 由 qseecomd 自己设置；如果缺少这道门，HAL 会在 QSEE 就绪前调用 `QSEECom_start_app` 并崩溃重启。
 
-其他要点：`on early-init` 把 `/vendor/lib64` bind 到 `/vendor_lib64`，防止后续挂载真实 vendor 分区后遮蔽安全库（`LD_LIBRARY_PATH` 中 `/vendor_lib64` 必须排在 `/vendor/lib64` 前面）；`on fs` 放开 `/dev/qseecom` 和 `/dev/ion` 权限，否则 QSEECom 的 listener 注册与 `start_app` 会失败。`libion.so` 与 `libnetutils.so` 由 `device.mk` 的 `RECOVERY_LIBRARY_SOURCE_FILES` 带入 recovery，分别支撑 ION 共享缓冲和 DHCP。keymaster TA 不在 modem 分区，而在 `keymaster_a` 分区的签名镜像中；树里以拆分 MBN 形式放在 `recovery/root/vendor/firmware_mnt/image/`（共 27 个文件），`libkeymasterdeviceutils.so` 硬编码搜索该目录。`on fs` 还写入 `force_sysfs_fallback 1`，并由 `ueventd.rc` 的 `firmware_directories /firmware/image/` 兜底。
+其他要点：`on early-init` 把 `/vendor/lib64` bind 到 `/vendor_lib64`，防止后续挂载真实 vendor 分区后遮蔽安全库（`LD_LIBRARY_PATH` 中 `/vendor_lib64` 必须排在 `/vendor/lib64` 前面）；`on fs` 放开 `/dev/qseecom` 和 `/dev/ion` 权限，否则 QSEECom 的 listener 注册与 `start_app` 会失败。`libion.so` 与 `libnetutils.so` 由 `device.mk` 的 `RECOVERY_LIBRARY_SOURCE_FILES` 带入 recovery，分别支撑 ION 共享缓冲和 DHCP。keymaster TA 不在 modem 分区，而在 `keymaster_a` 分区的签名镜像中；树里以拆分 MBN 形式放在 `recovery/root/vendor/firmware_mnt/image/`（共 27 个文件），`libkeymasterdeviceutils.so` 硬编码搜索该目录。`on fs` 还写入 `force_sysfs_fallback 1`，并由 `ueventd.rc` 的 `firmware_directories /firmware/image/` 兜底。另外 `system.prop` 显式设置了 `ro.hardware.bootctrl=qti`，`device.mk` 打包 `kona-recovery-health`（AIDL 4 Health HAL）以及精简后的 VINTF 清单（`system/etc/vintf/manifest.xml`、`system/etc/vintf/manifest/kona-health.xml`、`vendor/etc/vintf/manifest.xml`）。
 
 ### 7.4 persist 与设置持久化
-当前路径：`twrp.flags` 声明 `/persist`（ext4，`/dev/block/bootdevice/by-name/persist`）；`fox_munch.mk` 设置 `OF_SETTINGS_ROOT_DIRECTORY := /persist`，`vendorsetup.sh` 同步导出 `FOX_SETTINGS_ROOT_DIRECTORY=/persist`。这样设置写入真实 persist 分区，不受 `/data` 上 F2FS checkpoint 回滚影响；主题等杂项仍使用 `/sdcard/Fox`。
+当前路径：`twrp.flags` 声明 `/persist`（ext4，`/dev/block/bootdevice/by-name/persist`）；`fox_munch.mk` 设置 `OF_SETTINGS_ROOT_DIRECTORY := /persist`、`OF_ALLOW_EARLY_SETTINGS_LOAD := 1`、`OF_WIPE_METADATA_AFTER_DATAFORMAT := 1`，`vendorsetup.sh` 同步导出 `FOX_SETTINGS_ROOT_DIRECTORY=/persist` 与 `FOX_ALLOW_EARLY_SETTINGS_LOAD=1`。这样设置写入真实 persist 分区，开机在解密界面即可提前加载语言/亮度并避免二次重载主题；格式化 Data 时也会同步清理 `/metadata`；主题等杂项仍使用 `/sdcard/Fox`（`recovery.fstab` 已去除 `/data` 的 `checkpoint=fs` 以防重启回滚）。
 
 > **历史方案说明**：早期 TWRP-only 版本还曾在 `on fs` 中把 persist 挂到 `/persist`，再 bind 到 `/mnt/vendor/persist`，以满足 TWRP 的 `TW_PERSIST_DIR=/mnt/vendor/persist/TWRP`。当前 OrangeFox 已通过自身分区表处理 `/persist`，`init.recovery.qcom.rc` 中不再保留这段 bind。若将来回退到不自带 persist 处理的 TWRP，或某个组件重新依赖 `/mnt/vendor/persist`，可按「真分区挂 `/persist` → bind 到 `/mnt/vendor/persist`」的方式恢复，并验证 TWRP 不会在启动时卸载该 bind。
 
@@ -285,6 +295,7 @@ mount vfat /dev/block/bootdevice/by-name/modem${ro.boot.slot_suffix} /firmware r
 - 文件位置：`recovery/root/vendor/firmware/focaltech_ts_fw.bin`，大小 **113092 B**，SHA-256 为 `8baf73fd6221605ef815646b3c08c1c6e16566c71f41f0cf0c8cb371cb1ff0e1`；来源是从当前 `prebuilt/Image`（50628624 B）偏移 `0x2E8FB60` 处提取，与内核内嵌固件**逐字节相同**。
 - 为什么必须提供：FTS 驱动请求失败时会回退到内核内置固件；若内嵌固件与面板版本不一致，驱动可能整片擦写重刷面板，表现为进入 recovery 后长时间无触摸。
 - `postrecoveryboot.sh` 在主界面前检查 `dmesg` 中的 `fts_fwupg_work` 状态；若固件任务仍在运行，最多等待 **20 秒**（40 × 0.5 s），超时后允许进入主界面，避免永久卡住。
+- **混用自定义内核时的互刷现象**：若真机搭载带不同版本内置固件（如 v21）的自定义内核启动本 recovery（ramdisk 内为 stock v28），驱动会花约 14 秒重刷面板固件，`postrecoveryboot.sh` 会自动等待刷写完成；若频繁在两个不同固件版本间交替启动，每次切换都会触发互刷。
 - **换内核后必须重做校验**：替换 `prebuilt/Image` 后，重新提取并替换该固件，确保两者哈希一致；否则不要发布新镜像。校验命令见 8.5。
 
 ### 7.7 recovery 式 vendor_boot 兼容
@@ -295,29 +306,33 @@ mount vfat /dev/block/bootdevice/by-name/modem${ro.boot.slot_suffix} /firmware r
 
 当前设备树的处理：
 
-1. `init.recovery.qcom.rc` 的 `on early-init` 执行 `rm /system/etc/vintf/manifest/boot-service.qti.xml`，在 hwservicemanager 启动前删除 ROM 注入的 device fragment；`BoardConfig.mk` 的 `BOARD_RECOVERY_IMAGE_PREPARE` 同时用 `rm -f` 清理增量构建中可能残留的旧 shadow 文件，避免打包清单引用已删除路径。
+1. `init.recovery.qcom.rc` 的 `on early-init` 执行 `rm /system/etc/vintf/manifest/boot-service.qti.xml`，在 hwservicemanager 启动前删除 ROM 注入的 device fragment；`Android.mk` 的 `BOARD_RECOVERY_IMAGE_PREPARE` 同时用 `rm -f` 清理增量构建中可能残留的旧 shadow 文件，避免打包清单引用已删除路径。
 2. 保留 `recovery/root/system/etc/init/android.hardware.boot-service.qti.recovery.rc` 作为**注释-only 阴影**。boot ramdisk 后解压，同路径覆盖 vendor_boot 的版本，init 不会定义 `vendor.boot-qti`，TWRP 因而回退到本 recovery 自带的 HIDL `boot@1.1` 服务。
-3. 对 `system/etc/vintf/manifest/boot-service.qti.xml`，本树不再随 ramdisk 提供 framework 空清单（早期版本曾这样做）；现在由 early-init 直接删除 ROM 注入文件，`BoardConfig.mk` 同时清理增量构建的旧 shadow，效果相同且减少一个需要维护的文件。
+3. 对 `system/etc/vintf/manifest/boot-service.qti.xml`，本树不再随 ramdisk 提供 framework 空清单（早期版本曾这样做）；现在由 early-init 直接删除 ROM 注入文件，`Android.mk` 同时清理增量构建的旧 shadow，效果相同且减少一个需要维护的文件。
 
 > 真机验证记录：同一份带上述处理的 `boot.img` 曾在 stock vendor_boot、全量 recovery vendor_boot、a/b 槽的多种组合下进入 OrangeFox，并完成 FBE 解密（历史实测）。这些组合对当前 HEAD 仍需按第 8 章复测；如果遇到真正的 Android vendor ramdisk（带另一套内核模块），优先配 stock `vendor_boot.img`，不要假设模块 ABI 兼容。
 
 ### 7.8 振动（HIDL 1.2）
-当前分支包含轻量振动实现：`vibrator/Vibrator.cpp` 编译为 `munch-recovery-vibrator`，注册 `android.hardware.vibrator@1.2::IVibrator/default`，通过 Awinic `awinic_haptic` 的 sysfs（优先 `/sys/bus/i2c/drivers/awinic_haptic/3-005a/`，并回退尝试其他总线）写 `duration` 和 `activate`。`init.recovery.qcom.rc` 在 `hwservicemanager.ready=true` 时启动服务；`BoardConfig.mk` 设置 `TW_SUPPORT_INPUT_1_2_HAPTICS := true`，`system/etc/vintf/manifest.xml` 声明对应 HIDL 实例。
+当前分支包含轻量振动实现：`haptics/Vibrator.cpp` 编译为 `kona-recovery-haptics`（独立 `soong_namespace`），注册 `android.hardware.vibrator@1.2::IVibrator/default`，通过 Awinic `awinic_haptic` 的 sysfs（优先 `/sys/bus/i2c/drivers/awinic_haptic/3-005a/`，并回退尝试其他总线）写 `duration` 和 `activate`。`init.recovery.qcom.rc` 在 `hwservicemanager.ready=true` 时启动服务并声明 HIDL interface（非 oneshot）；`BoardConfig.mk` 设置 `TW_SUPPORT_INPUT_1_2_HAPTICS := true`，`vendor/etc/vintf/manifest.xml` 声明对应 HIDL 实例。
 
-限制：只保证基础点击/短振动；复杂的 Xiaomi 命名效果（RTP 波形等）未纳入，`vendor.awa.wavelib.so` 虽然在 `vendor/lib64` 中保留，但当前没有服务加载它。
+限制：只保证基础点击/短振动；复杂的 Xiaomi 命名效果（RTP 波形等）未纳入。
 
 ### 7.9 其他关键配置
 | 配置 | 作用 |
 | --- | --- |
 | `TW_FRAMERATE := 120` | recovery 界面 120 Hz |
 | `TW_EXCLUDE_APEX := true` | 跳过 recovery 中的 APEX loop 挂载，避免本机内核上的失败挂载 |
+| `TW_EXCLUDE_DEFAULT_USB_INIT := true` | 排除默认 USB init，避免与设备树 `init.recovery.usb.rc` 及内置 `init.rc` 冲突 |
+| `TW_CUSTOM_CPU_TEMP_PATH` | 指向 `/sys/class/thermal/thermal_zone1/temp`（`cpu-0-0-usr`），避开 `thermal_zone0`（`aoss0-usr`） |
+| `BOARD_QTI_DYNAMIC_PARTITIONS_SIZE` | `9122611200`（`super` 减去 4 MiB LP 元数据余量） |
 | `TW_BACKUP_EXCLUSIONS := /data/fonts`、`TW_INPUT_BLACKLIST := "hbtp_vm"` | 备份排除字体、屏蔽 `hbtp_vm` 输入设备 |
 | `TW_DEFAULT_BRIGHTNESS := 500` / `TW_MAX_BRIGHTNESS := 2047` | 默认与最大亮度 |
 | `TW_INCLUDE_NTFS_3G` / `TW_INCLUDE_REPACKTOOLS` / `TW_INCLUDE_RESETPROP` | NTFS、重打包工具、resetprop |
 | `TW_INCLUDE_FASTBOOTD` / `TW_HAS_EDL_MODE` | fastbootd 与 EDL 入口 |
+| `FOX_USE_BUSYBOX_BINARY=1` 与 `fox_cloud_mount_*` | 打包 `busybox`、`rclone`、`fusermount3`，支持联网测试与 NAS 挂载 |
 | `system.prop` 的 `ro.adb.secure=0` | recovery 的 adbd 不要求 RSA 授权；这是维护便利，代价是能接触 recovery 的主机可直接 shell |
-| `system.prop` 的 `vendor.gatekeeper.disable_spu=true` | recovery 环境缺少 SPU 时 gatekeeper 必需的开关 |
-| `.gitattributes` | 文本文件 LF、二进制文件显式标记，避免 Windows 检出损坏预编译件 |
+| `system.prop` 的 `ro.hardware.bootctrl=qti` / `vendor.gatekeeper.disable_spu=true` | 显式声明 QTI bootctrl 与无 SPU 下的 gatekeeper 开关 |
+| `.gitattributes` | 文本文件 LF、二进制文件显式标记（含无扩展名二进制与 `*.png`），避免 Windows 检出损坏预编译件 |
 
 ## 8. 验证清单
 ### 8.1 构建产物
@@ -331,13 +346,15 @@ python3 system/tools/mkbootimg/unpack_bootimg.py --boot_img out/target/product/m
 ```bash
 adb shell getprop ro.build.version.security_patch        # 2099-12-31
 adb shell getprop ro.vendor.build.security_patch         # 2099-12-31
-adb shell getprop ro.build.version.release               # 99.87.36（构建属性）
+adb shell getprop ro.bootimage.build.version.release     # 99.87.36（构建属性；ro.build.version.release 会被 OrangeFox 探测后改为 ROM 版本）
+adb shell getprop ro.build.version.release_or_codename   # 99.87.36
 adb shell mount | grep -E 'persist|firmware'
 adb shell mount | grep ' /data '                         # 已解密挂载
 adb shell ls -l /persist/Fox/                            # 设置目录
 adb shell getprop hwservicemanager.ready                 # true
 adb shell getprop hwservicemanager.disabled              # 空
-adb shell service list | grep -E 'keymaster|gatekeeper'
+adb shell "getprop | grep '^\[init\.svc\.'"
+adb shell "ps -A | grep -E 'keymaster|gatekeeper|boot|health|haptics'"
 adb shell test ! -e /system/etc/vintf/manifest/boot-service.qti.xml
 adb shell head -1 /system/etc/init/android.hardware.boot-service.qti.recovery.rc
 ```
@@ -349,15 +366,17 @@ adb shell ls -d /sys/class/net/wlan0
 adb shell getprop init.svc.wpa_supplicant
 adb shell /system/bin/wpa_cli -i wlan0 -p /tmp/recovery/sockets status
 adb shell ifconfig wlan0
+adb shell getprop net.wlan0.ipaddress
+adb shell cat /etc/resolv.conf
 adb shell dmesg | grep -iE 'qca6390|wlan|cnss|ipa'
 ```
 
-预期：`/tmp/wifi-start.log` 无 `QCA6390 firmware unavailable` / `Timed out waiting for wlan0`；`wpa_cli status` 返回 `wpa_state=COMPLETED` 或 `SCANNING`；`ifconfig wlan0` 能看到 DHCP 地址。
+预期：`/tmp/wifi-start.log` 无 `QCA6390 firmware unavailable` / `Timed out waiting for wlan0`；`wpa_cli status` 返回 `wpa_state=COMPLETED` 或 `SCANNING`；`ifconfig wlan0` 与 `net.wlan0.ipaddress` 能看到 DHCP 地址，`/etc/resolv.conf` 含有效 `nameserver`。
 
 ### 8.4 触摸、振动与 MTP
 ```bash
 adb shell dmesg | grep -iE 'fts|focaltech|fw version'
-adb shell service list | grep -i vibrator
+adb shell "getprop init.svc.kona-recovery-haptics; getprop init.svc.kona-health; ps -A | grep -E 'haptics|health'"
 ```
 
 - 触摸：`fw version in tp` 与 `host` 一致，且没有长时间重刷；
@@ -389,12 +408,11 @@ PY
 当前 `prebuilt/Image`（50628624 B）中恰有 1 处匹配，位于 `0x2E8FB60`；换内核后必须重新执行。
 
 ## 9. 已知问题与限制
-1. **WLAN 页面「测试联网/DNS」不可用**：按钮调用 `busybox ping`，但当前镜像未打包 busybox，会报 `busybox: inaccessible or not found`。解决办法是在 `vendorsetup.sh` 的 munch 分支设置 `export FOX_USE_BUSYBOX_BINARY=1` 后重新构建。这是 UI 测试按钮的问题，不代表 WLAN 无法连接。
-2. **缺少 `wlan_mac.bin` 时随机 MAC**：QCA6390 初始化可能等待约 12 秒并生成随机 MAC，不同启动之间可能变化。若需要固定 MAC，应补充对应校准文件；文件格式与来源以实际固件为准。
-3. **MTP 日志报错但功能可用**：`E:[MTP] Failed to start usb driver!` 在当前构建中是非致命日志，Windows 仍可枚举 MTP 并访问 Internal Storage。若同时出现 USB 完全不枚举，再按 USB gadget / `sys.usb.config` 排查。
-4. **大量 SELinux permissive denial**：recovery 运行在 permissive 模式下，`avc: denied` 与 `SELinux : Context ... unmapped` 属于正常噪音；不要仅凭这些日志判断功能失败。
-5. **FDE 不支持**：本树只走 FBE 路线；FDE 设备不在当前支持范围。USB OTG 插盘也尚未持续现场验证：`twrp.flags` 已把 `/usb_otg` 固定为 `vfat`，实际兼容性仍以插入介质测试为准。
-6. **build 属性不是设备事实**：`PLATFORM_VERSION=99.87.36`、`PLATFORM_SECURITY_PATCH=2099-12-31` 只用于 recovery 构建和 Keymaster 比较，不代表系统真实版本或安全补丁级别。
+1. **缺少 `wlan_mac.bin` 时随机 MAC**：QCA6390 初始化可能等待约 12 秒并生成随机 MAC，不同启动之间可能变化。若需要固定 MAC，应补充对应校准文件；文件格式与来源以实际固件为准。
+2. **MTP 日志报错但功能可用**：`E:[MTP] Failed to start usb driver!` 在当前构建中是非致命日志，Windows 仍可枚举 MTP 并访问 Internal Storage。若同时出现 USB 完全不枚举，再按 USB gadget / `sys.usb.config` 排查。
+3. **大量 SELinux permissive denial**：recovery 运行在 permissive 模式下，`avc: denied` 与 `SELinux : Context ... unmapped` 属于正常噪音；不要仅凭这些日志判断功能失败。
+4. **FDE 不支持**：本树只走 FBE 路线；FDE 设备不在当前支持范围。USB OTG 插盘也尚未持续现场验证：`twrp.flags` 已把 `/usb_otg` 固定为 `vfat`，实际兼容性仍以插入介质测试为准。
+5. **build 属性不是设备事实**：`PLATFORM_VERSION=99.87.36`、`PLATFORM_SECURITY_PATCH=2099-12-31` 只用于 recovery 构建和 Keymaster 比较，不代表系统真实版本或安全补丁级别。
 
 ## 10. 排障
 ### 10.1 日志位置
@@ -417,20 +435,19 @@ PY
 | `Waited one second for android.hardware.boot.IBootControl/default` | vendor_boot 注入 AIDL boot 服务，见 7.7 |
 | `hwservicemanager.disabled=true` | vendor_boot 注入 device VINTF fragment，见 7.7 |
 | `Controller freezer is not found` / `Unknown profile action: SetClamps` | recovery task profile 的预期噪音，不影响主要功能 |
-| `busybox: inaccessible or not found` | WLAN 测试按钮缺 busybox，见第 9 章 |
 | `avc: denied` / `SELinux : Context ... unmapped` | permissive 下的正常噪音，先确认实际功能 |
 
 ### 10.3 常见处置顺序
 1. **WLAN 无法启动**：先看 `/tmp/wifi-start.log` 是否到达 `Timed out waiting for wlan0`；再看 `ls /firmware/image/qca6390/amss20.bin`、`lsmod`/`dmesg` 中的 `qca_cld3`、`/sys/class/net/wlan0`。确认 `wifi-prepare`、`wifi-qrtr`、`wifi-cnss` 服务名没有被打错。
 2. **能扫描但连不上**：用 `wpa_cli -i wlan0 -p /tmp/recovery/sockets status` 看 `wpa_state`；检查 `wpa_supplicant.conf` 的 `pmf` / `sae_pwe`；必要时用 `logcat` 看 supplicant 的关联失败原因。
-3. **能连上但无 IP**：确认 `libnetutils.so` 已打进 recovery（`device.mk` 的 `RECOVERY_LIBRARY_SOURCE_FILES`），再用 `ifconfig wlan0` 和 `dmesg` 检查 DHCP 流程。
+3. **能连上但无 IP / DNS 不通**：确认 `libnetutils.so` 与 `/system/bin/dhcpdbg` 已打进 recovery，检查 `/system/bin/dhcptool` 是否为 `kona-dhcptool.sh` wrapper 而非指向 `dhcpdbg` 的裸软链，并用 `ifconfig wlan0`、`cat /etc/resolv.conf` 和 `/tmp/dhcptool.log` 排查。
 4. **卡第一屏**：检查 `recovery.log` 是否停在 `Processing /etc/recovery.fstab`，以及 `hwservicemanager.disabled`、`Waited one second ...`；对应 7.7 的 vendor_boot 兼容处理。
 5. **设置丢失**：确认 `/persist` 已挂载、`OF_SETTINGS_ROOT_DIRECTORY=/persist`，并查看 `recovery.log` 中关于 persist 的错误。
 
 ## 11. 维护约定
 1. **只改必须改的**：优先在 `recovery/root/` 内补缺失文件或修改 init 配置；不要为了「看起来完整」整目录复制 stock。
 2. **二进制入库**：新增 `.so`、固件、HAL、`.ko` 后立刻 `git add`，并在 `.gitattributes` 中确认 binary 标记；漏提交会让别人无法构建。
-3. **命名一致**：`kona-wpa-cli.sh`、`/system/lib64/wifi`、`wifi-prepare` / `wifi-qrtr` / `wifi-cnss` 是当前命名。改动任意一个时，同步检查 `BoardConfig.mk` 的 `BOARD_RECOVERY_IMAGE_PREPARE`、`init.recovery.qcom.rc`、`wifi-start.sh` 和 `wpa_cli` wrapper。
+3. **命名一致**：`kona-wpa-cli.sh`、`kona-dhcptool.sh`、`/system/lib64/wifi`、`wifi-prepare` / `wifi-qrtr` / `wifi-cnss` 是当前命名。改动任意一个时，同步检查 `Android.mk` 的 `BOARD_RECOVERY_IMAGE_PREPARE`、`init.recovery.qcom.rc`、`wifi-start.sh`、`dhcptool` 与 `wpa_cli` wrapper。
 4. **不要写重复 sysprop**：不要把 `ro.build.version.security_patch` / `ro.vendor.build.security_patch` 写进 `system.prop`；`post_process_props.py` 会因重复赋值直接让构建失败。patch level 统一在 `BoardConfig.mk` 的 Encryption 节维护。
 5. **不要动 boot 头与 vendor_boot 基线**：保持 `BOARD_BOOT_HEADER_VERSION := 3`、`PRODUCT_BUILD_VENDOR_BOOT_IMAGE := false`；改之前先确认 OrangeFox 的运行时读取逻辑。
 6. **槽位纪律**：recovery-as-boot 下 Android 与 OrangeFox 不能同槽共存；任何刷写说明都要先确认 `current-slot`，不要假设当前槽位。
@@ -447,4 +464,4 @@ PY
   - [lingqiqi5211/twrp_device_xiaomi_sm8750](https://github.com/lingqiqi5211/twrp_device_xiaomi_sm8750)：persist 挂载思路；
   - [OrangeFox Recovery](https://gitlab.com/OrangeFox) 的 `fox_16.0_wifidev` 分支：WLAN 版 Recovery。
 
-> **预编译二进制的来源与许可**：`recovery/root/vendor/` 下的 QTI 安全栈（qseecomd、keymasterd、keymaster/gatekeeper HAL、QTI 库）、MBN 分段、`vendor.awa.wavelib.so` 与两份固件多数随上游设备树导入，部分与本地 stock 转储逐字节相同。它们的逐文件来源、提交和许可尚未全部核实；分发前应按文件补齐来源与许可记录。在完成核实前，本文不对这些 blob 的许可状态作额外断言，也不改变仓库整体的 GPL-2.0 声明。
+> **预编译二进制的来源与许可**：`recovery/root/vendor/` 下的 QTI 安全栈（qseecomd、keymasterd、keymaster/gatekeeper HAL、QTI 库）、MBN 分段与两份固件多数随上游设备树导入，部分与本地 stock 转储逐字节相同。它们的逐文件来源、提交和许可尚未全部核实；分发前应按文件补齐来源与许可记录。在完成核实前，本文不对这些 blob 的许可状态作额外断言，也不改变仓库整体的 GPL-2.0 声明。

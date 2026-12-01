@@ -142,18 +142,27 @@ on post-fs
     start boot-hal-1-1
 
 on property:hwservicemanager.ready=true
-    start munch-recovery-vibrator
+    start kona-recovery-haptics
 
-service munch-recovery-vibrator /system/bin/munch-recovery-vibrator
+service kona-recovery-haptics /system/bin/kona-recovery-haptics
     class hal
     user root
     group root
+    interface android.hardware.vibrator@1.2::IVibrator default
     disabled
-    oneshot
     seclabel u:r:recovery:s0
 
 on boot
-    start health-hal-2-1
+    start kona-health
+
+service kona-health /system/bin/hw/kona-recovery-health
+    class hal
+    user root
+    group root
+    capabilities WAKE_ALARM
+    file /dev/kmsg w
+    disabled
+    seclabel u:r:recovery:s0
 
 # The OrangeFox WLAN page requests driver and supplicant startup on demand.
 on property:sys.fox.wlan.up=1

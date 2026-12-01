@@ -7,6 +7,10 @@
 
 LOCAL_PATH := device/xiaomi/munch
 
+PRODUCT_SOONG_NAMESPACES += \
+    $(LOCAL_PATH)/haptics \
+    $(LOCAL_PATH)/health
+
 # API
 PRODUCT_SHIPPING_API_LEVEL := 31
 
@@ -41,8 +45,10 @@ AB_OTA_POSTINSTALL_CONFIG += \
 # Boot control HAL (AIDL/HIDL boot control services come from
 # bootable/recovery in TWRP 16.0, which also builds the *.recovery variants)
 PRODUCT_PACKAGES += \
-    android.hardware.boot@1.1-impl \
-    android.hardware.boot@1.1-service
+    android.hardware.boot@1.1-service \
+    kona-recovery-health \
+    fox_cloud_mount_fusermount3 \
+    fox_cloud_mount_rclone
 
 PRODUCT_PACKAGES += \
     otapreopt_script \
@@ -60,13 +66,13 @@ PRODUCT_PACKAGES += \
 # Recovery libs
 TARGET_RECOVERY_DEVICE_MODULES += \
     libion \
-    munch-recovery-vibrator
+    kona-recovery-haptics
 
 RECOVERY_LIBRARY_SOURCE_FILES += \
     $(TARGET_OUT_SHARED_LIBRARIES)/libion.so \
     $(TARGET_OUT_SHARED_LIBRARIES)/libnetutils.so
 
-RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_EXECUTABLES)/munch-recovery-vibrator
+RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_EXECUTABLES)/kona-recovery-haptics
 
 # Crypto
 TW_INCLUDE_CRYPTO := true

@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+
+soong_namespace {
+}
+
+cc_binary {
+    name: "kona-recovery-health",
+    recovery: true,
+    relative_install_path: "hw",
+    srcs: ["main.cpp"],
+    defaults: ["libhealth_aidl_impl_user"],
+    static_libs: ["libhealth_aidl_impl"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
+soong_namespace {
+}
+
 cc_binary {
-    name: "munch-recovery-vibrator",
+    name: "kona-recovery-haptics",
     srcs: ["Vibrator.cpp"],
     shared_libs: [
         "android.hardware.vibrator@1.0",

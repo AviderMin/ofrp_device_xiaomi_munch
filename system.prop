@@ -2,6 +2,7 @@ ro.adb.secure=0
 ro.orangefox.device_model=Redmi K40S
 
 ro.boot.dynamic_partitions=true
+ro.hardware.bootctrl=qti
 
 # Gatekeeper
 vendor.gatekeeper.disable_spu=true

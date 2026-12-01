@@ -62,7 +62,6 @@ BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE := 100663296
 BOARD_AVB_ENABLE := true
 
 # File systems
-BOARD_HAS_LARGE_FILESYSTEM := true
 BOARD_BOOTIMAGE_PARTITION_SIZE := 201326592
 BOARD_SYSTEMIMAGE_PARTITION_TYPE := ext4
 BOARD_VENDORIMAGE_FILE_SYSTEM_TYPE := ext4
@@ -72,24 +71,18 @@ TARGET_COPY_OUT_VENDOR := vendor
 
 # Dynamic Partiton
 BOARD_SUPER_PARTITION_SIZE := 9126805504
-BOARD_QTI_DYNAMIC_PARTITIONS_SIZE := 9126805504
+BOARD_QTI_DYNAMIC_PARTITIONS_SIZE := 9122611200
 BOARD_SUPER_PARTITION_GROUPS := qti_dynamic_partitions
 BOARD_QTI_DYNAMIC_PARTITIONS_PARTITION_LIST := system system_ext product vendor odm
 
 # Recovery
 TARGET_RECOVERY_PIXEL_FORMAT := RGBX_8888
 TARGET_USES_MKE2FS := true
-# Drop the old shadow from incremental builds before OrangeFox lists ramdisk files.
-BOARD_RECOVERY_IMAGE_PREPARE += rm -f "$(TARGET_RECOVERY_ROOT_OUT)/system/etc/vintf/manifest/boot-service.qti.xml";
-# Keep the upstream CLI available behind the first-scan readiness check.
-BOARD_RECOVERY_IMAGE_PREPARE += cp -fp "$(TARGET_OUT_VENDOR_EXECUTABLES)/wpa_cli" "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/wpa_cli.real" && \
-    mv -f "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/kona-wpa-cli.sh" "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/wpa_cli";
 
 # Encryption
 # The stock kernel rejects newer F2FS options from the ROM's fstab.
 TW_SKIP_ADDITIONAL_FSTAB := true
 BOARD_USES_METADATA_PARTITION := true
-BOARD_USES_QCOM_FBE_DECRYPTION := true
 # Far-future patch level + version, observed to take effect in the TWRP-16
 # build of this tree (log/recovery.log shows ro.build.version.security_patch
 # = 2099-12-31 and ro.build.version.release = 99.87.36). These are build-time
@@ -106,7 +99,6 @@ VENDOR_SECURITY_PATCH := $(PLATFORM_SECURITY_PATCH)
 
 # System as root
 BOARD_ROOT_EXTRA_FOLDERS := bluetooth dsp firmware persist
-BOARD_SUPPRESS_SECURE_ERASE := true
 
 # TWRP Configuration
 TW_THEME := portrait_hdpi
@@ -115,6 +107,7 @@ TARGET_RECOVERY_QCOM_RTC_FIX := true
 TW_DEFAULT_BRIGHTNESS := 500
 TW_MAX_BRIGHTNESS := 2047
 TW_FRAMERATE := 120
+TW_CUSTOM_CPU_TEMP_PATH := "/sys/class/thermal/thermal_zone1/temp"
 TW_DEVICE_VERSION := AviderMin
 TW_EXTRA_LANGUAGES := true
 TW_SCREEN_BLANK_ON_BOOT := true
@@ -124,6 +117,7 @@ TW_INCLUDE_NTFS_3G := true
 TW_INCLUDE_REPACKTOOLS := true
 TW_INCLUDE_RESETPROP := true
 TW_INCLUDE_FASTBOOTD := true
+TW_EXCLUDE_DEFAULT_USB_INIT := true
 TW_HAS_EDL_MODE := true
 TW_SUPPORT_INPUT_1_2_HAPTICS := true
 # fscrypt policy: Android 13 firmware uses fscrypt policy v2. TWRP 16.0's
@@ -134,11 +128,6 @@ TW_USE_FSCRYPT_POLICY := 2
 # and only add a failed mount attempt before metadata decryption (taro pattern).
 TW_EXCLUDE_APEX := true
 TW_BACKUP_EXCLUSIONS := /data/fonts
-
-TW_STATUS_ICONS_ALIGN := center
-TW_CUSTOM_CPU_POS := "50"
-TW_CUSTOM_CLOCK_POS := "340"
-TW_CUSTOM_BATTERY_POS := "800"
 
 # TWRP Debug Flags
 # TWRP_EVENT_LOGGING := true
