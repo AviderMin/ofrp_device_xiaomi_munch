@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Start the stock QCA6390 driver before handing the init service to supplicant.
+# Bring up QCA6390 before init reports the real supplicant service running.
 exec >>/tmp/wifi-start.log 2>&1
 set -e
 
@@ -25,8 +25,19 @@ if [ ! -d /sys/class/net/wlan0 ]; then
     printf ON > /dev/wlan
 fi
 
+# The driver may register wlan0 asynchronously.
+tries=0
+until [ -d /sys/class/net/wlan0 ]; do
+    if [ "$tries" -ge 20 ]; then
+        echo "Timed out waiting for wlan0"
+        exit 1
+    fi
+    tries=$((tries + 1))
+    sleep 0.25
+done
+
 # The OrangeFox WLAN client uses this Unix control socket.
 mkdir -p /tmp/recovery/sockets
 chgrp wifi /tmp/recovery /tmp/recovery/sockets
 chmod 0770 /tmp/recovery /tmp/recovery/sockets
-exec /system/bin/wpa_supplicant -Dnl80211 -i wlan0 -O/tmp/recovery/sockets -c /vendor/etc/wifi/wpa_supplicant.conf
+setprop ctl.start wpa_supplicant

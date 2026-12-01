@@ -157,7 +157,7 @@ on boot
 
 # The OrangeFox WLAN page requests driver and supplicant startup on demand.
 on property:sys.fox.wlan.up=1
-    start wpa_supplicant
+    start munch-wifi-prepare
     setprop sys.fox.wlan.up 0
 
 service munch-wifi-qrtr /system/bin/qrtr-ns -f
@@ -179,11 +179,20 @@ service munch-wifi-cnss /system/bin/sh /system/bin/wifi-cnss-start.sh
     setenv LD_LIBRARY_PATH /system/lib64/munch-wifi
     seclabel u:r:recovery:s0
 
-service wpa_supplicant /system/bin/sh /system/bin/wifi-start.sh
+service munch-wifi-prepare /system/bin/sh /system/bin/wifi-start.sh
     class late_start
     user root
     group root radio wifi net_raw net_admin
     capabilities SYS_MODULE NET_RAW NET_ADMIN
+    disabled
+    oneshot
+    seclabel u:r:recovery:s0
+
+service wpa_supplicant /system/bin/wpa_supplicant -Dnl80211 -i wlan0 -O/tmp/recovery/sockets -c /vendor/etc/wifi/wpa_supplicant.conf
+    class late_start
+    user root
+    group root radio wifi net_raw net_admin
+    capabilities NET_RAW NET_ADMIN
     disabled
     oneshot
     seclabel u:r:recovery:s0

@@ -81,6 +81,9 @@ TARGET_RECOVERY_PIXEL_FORMAT := RGBX_8888
 TARGET_USES_MKE2FS := true
 # Drop the old shadow from incremental builds before OrangeFox lists ramdisk files.
 BOARD_RECOVERY_IMAGE_PREPARE += rm -f "$(TARGET_RECOVERY_ROOT_OUT)/system/etc/vintf/manifest/boot-service.qti.xml";
+# Keep the upstream CLI available behind the first-scan readiness check.
+BOARD_RECOVERY_IMAGE_PREPARE += cp -fp "$(TARGET_OUT_VENDOR_EXECUTABLES)/wpa_cli" "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/wpa_cli.real" && \
+    mv -f "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/munch-wpa-cli.sh" "$(TARGET_RECOVERY_ROOT_OUT)/system/bin/wpa_cli";
 
 # Encryption
 # The stock kernel rejects newer F2FS options from the ROM's fstab.

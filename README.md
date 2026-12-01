@@ -63,7 +63,7 @@ mka bootimage
 
 `FOX_*` 变量在 `vendorsetup.sh` 导出，`OF_*` 变量在 `fox_munch.mk` 定义，由 `BoardConfig.mk` 加载。
 
-WLAN 从 OrangeFox 的 WLAN 页面按需启动。QCA6390 驱动、IPA 和 CNSS 组件沿用本仓库 `twrp_16.0` 分支，supplicant 使用上游原版。临时启动后可检查 WLAN 扫描、连接和 DHCP，驱动启动日志在 `/tmp/wifi-start.log`。
+WLAN 从 OrangeFox 的 WLAN 页面按需启动。QCA6390 驱动、IPA 和 CNSS 组件沿用本仓库 `twrp_16.0` 分支，supplicant 使用上游原版。临时启动后可检查 WLAN 扫描、连接和 DHCP，驱动启动日志在 `/tmp/wifi-start.log`。设备树先等待 QCA6390 注册 `wlan0`，再启动 supplicant。首次扫描若走 `wpa_cli` 回退路径，会短暂等待控制 socket。
 
 ### 3.2 临时启动
 

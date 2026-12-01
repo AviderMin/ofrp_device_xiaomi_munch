@@ -3,7 +3,6 @@
 
 if [[ ${FOX_BUILD_DEVICE:-} == munch ]]; then
     export FOX_VIRTUAL_AB_DEVICE=1
-    export OF_ENABLE_WLAN=1
     export FOX_SETTINGS_ROOT_DIRECTORY=/persist
     export FOX_MISCELLANEOUS_ROOT_DIRECTORY=/sdcard
     export FOX_USE_UPDATED_MAGISKBOOT=1
