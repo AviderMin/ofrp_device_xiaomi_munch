@@ -13,6 +13,4 @@ if [[ ${FOX_BUILD_DEVICE:-} == munch ]]; then
     export FOX_USE_LZ4_BINARY=1
     export FOX_USE_ZSTD_BINARY=1
     export FOX_USE_DATE_BINARY=1
-    # The upstream ZIP would replace the Android ramdisk in both boot slots.
-    export FOX_DISABLE_UPDATEZIP=1
 fi

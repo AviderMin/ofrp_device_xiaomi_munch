@@ -71,7 +71,7 @@ fastboot boot out/target/product/munch/boot.img
 
 munch 的 recovery 位于 `boot`。临时启动可验证当前 ROM 的 `vendor_boot`、触摸和 FBE 解密。
 
-「刷入当前 OrangeFox」和刷完 ROM 后的自动重刷采用上游默认行为。重刷会把 OrangeFox ramdisk 写入两个槽的 boot，替换其中原有的 Android ramdisk。安装 ZIP 生成继续关闭。
+「刷入当前 OrangeFox」和刷完 ROM 后的自动重刷采用上游默认行为。重刷会把 OrangeFox ramdisk 写入两个槽的 boot，替换其中原有的 Android ramdisk。安装 ZIP 默认随 IMG 生成。ZIP 安装器也会重打包两个槽的 boot。
 
 OrangeFox 会在启动时删除 ROM 注入的 `boot-service.qti.xml`。设备树提前在 `early-init` 清理该文件，并从本树 ramdisk 移除旧的同名覆盖文件，以免重刷时的 cpio 清单引用已删除的路径。
 
