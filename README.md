@@ -2,7 +2,7 @@
 
 小米 Redmi K40S（代号 **munch**，同平台机型 POCO F4，Qualcomm SM8250 / kona）的 **OrangeFox 16.0 设备树**，采用 recovery-as-boot。
 
-本分支基于 `yarp-16.0`，使用 [OrangeFox 官方 fox_16.0 清单](https://gitlab.com/OrangeFox/Manifest/-/tree/fox_16.0)。OrangeFox 专用变量参考 [munch 的 fox_12.1 设备树](https://github.com/Pranav-Talmale/recovery_device_xiaomi_munch/tree/fox_12.1)。当前清单采用无 WLAN 的构建方案。
+本分支以设备树 `fox_16.0` 为基础，在 [OrangeFox 官方 fox_16.0 清单](https://gitlab.com/OrangeFox/Manifest/-/tree/fox_16.0) 上通过局部清单使用上游 `fox_16.0_wifidev` Recovery。
 
 文中的 YARP/TWRP 真机记录来自原分支，可作为排查 FBE、`/persist`、`/firmware` 和 USB OTG 的参考。
 
@@ -48,10 +48,10 @@
 ```bash
 # 在新的 OrangeFox 源码目录运行
 repo init --depth=1 -u https://gitlab.com/OrangeFox/Manifest.git -b fox_16.0
+git clone -b fox_16.0_wifi /path/to/ofrp_device_xiaomi_munch device/xiaomi/munch
+mkdir -p .repo/local_manifests
+cp device/xiaomi/munch/fox_16.0_wifi.xml .repo/local_manifests/
 repo sync -c -j4 --no-clone-bundle --no-tags
-
-# 将本仓库的 fox_16.0 分支检出到 device/xiaomi/munch
-git clone -b fox_16.0 /path/to/yarp_device_xiaomi_munch device/xiaomi/munch
 
 export FOX_BUILD_DEVICE=munch
 source build/envsetup.sh
@@ -59,9 +59,11 @@ lunch twrp_munch-bp2a-eng
 mka bootimage
 ```
 
-产物位于 `out/target/product/munch/`。OrangeFox 打包由 `bootimage` 目标触发，生成 `boot.img` 和带版本号的 OrangeFox 镜像。
+产物位于 `out/target/product/munch/`。OrangeFox 打包由 `bootimage` 目标触发，生成 `boot.img`、带版本号的 OrangeFox IMG 和安装 ZIP。
 
 `FOX_*` 变量在 `vendorsetup.sh` 导出，`OF_*` 变量在 `fox_munch.mk` 定义，由 `BoardConfig.mk` 加载。
+
+WLAN 从 OrangeFox 的 WLAN 页面按需启动。QCA6390 驱动、IPA 和 CNSS 组件沿用本仓库 `twrp_16.0` 分支，supplicant 使用上游原版。临时启动后可检查 WLAN 扫描、连接和 DHCP，驱动启动日志在 `/tmp/wifi-start.log`。
 
 ### 3.2 临时启动
 

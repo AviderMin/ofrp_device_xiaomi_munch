@@ -80,7 +80,7 @@ BOARD_QTI_DYNAMIC_PARTITIONS_PARTITION_LIST := system system_ext product vendor 
 TARGET_RECOVERY_PIXEL_FORMAT := RGBX_8888
 TARGET_USES_MKE2FS := true
 # Drop the old shadow from incremental builds before OrangeFox lists ramdisk files.
-BOARD_RECOVERY_IMAGE_PREPARE += rm -f "$(TARGET_RECOVERY_ROOT_OUT)/system/etc/vintf/manifest/boot-service.qti.xml"
+BOARD_RECOVERY_IMAGE_PREPARE += rm -f "$(TARGET_RECOVERY_ROOT_OUT)/system/etc/vintf/manifest/boot-service.qti.xml";
 
 # Encryption
 # The stock kernel rejects newer F2FS options from the ROM's fstab.
