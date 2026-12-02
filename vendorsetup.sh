@@ -15,4 +15,5 @@ if [[ ${FOX_BUILD_DEVICE:-} == munch ]]; then
     export FOX_USE_LZ4_BINARY=1
     export FOX_USE_ZSTD_BINARY=1
     export FOX_USE_DATE_BINARY=1
+    export FOX_DELETE_AROMAFM=1
 fi
