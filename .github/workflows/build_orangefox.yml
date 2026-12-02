@@ -1,0 +1,616 @@
+name: 🦊 OrangeFox Recovery - 自动构建与发布
+
+# Credits:
+# - https://github.com/TeamWin
+# - https://gitlab.com/OrangeFox
+# - OrangeFox & TWRP Device Tree Maintainers
+
+on:
+  schedule:
+    # UTC 00:00 = 北京时间 每月 1 日 08:00
+    - cron: '0 0 1 * *'
+  workflow_dispatch:
+    inputs:
+      MANIFEST_BRANCH:
+        description: 'OrangeFox 清单分支'
+        required: true
+        default: '16.0'
+        type: choice
+        options:
+          - '16.0'
+          - '14.1'
+          - '12.1'
+      ENABLE_WIFI:
+        description: '启用 OrangeFox 实验性 WiFi 分支 (fox_16.0_wifidev，仅 16.0 生效)'
+        required: true
+        default: true
+        type: boolean
+      DEVICE_TREE:
+        description: 'OrangeFox 设备树仓库地址'
+        required: true
+        default: 'https://github.com/AviderMin/ofrp_device_xiaomi_munch'
+        type: string
+      DEVICE_TREE_BRANCH:
+        description: 'OrangeFox 设备树分支'
+        required: true
+        default: 'fox_16.0_wifi'
+        type: string
+      DEVICE_PATH:
+        description: '设备树目标路径 (如 device/xiaomi/munch)'
+        required: true
+        default: 'device/xiaomi/munch'
+        type: string
+      DEVICE_NAME:
+        description: '设备代号 (如 munch)'
+        required: true
+        default: 'munch'
+        type: string
+      BUILD_TARGET:
+        description: '选择构建目标'
+        required: true
+        default: 'boot'
+        type: choice
+        options:
+          - boot
+          - recovery
+          - vendorboot
+
+# ==============================================================================
+# 移植到其他机型或仓库时，只需同步修改上方 workflow_dispatch.*.default 与下方 DEFAULT_*，
+# schedule（定时自动构建）会自动沿用这里的默认配置。
+# ==============================================================================
+env:
+  DEFAULT_MANIFEST_BRANCH: '16.0'
+  DEFAULT_ENABLE_WIFI: 'true'
+  DEFAULT_DEVICE_TREE: 'https://github.com/AviderMin/ofrp_device_xiaomi_munch'
+  DEFAULT_DEVICE_TREE_BRANCH: 'fox_16.0_wifi'
+  DEFAULT_DEVICE_PATH: 'device/xiaomi/munch'
+  DEFAULT_DEVICE_NAME: 'munch'
+  DEFAULT_BUILD_TARGET: 'boot'
+  DEFAULT_OF_MAINTAINER: 'AviderMin'
+
+  # 可选：自定义 Addons 仓库（留空则跳过远程 Addons；仓库内 addons/ 目录仍会自动生效）
+  ADDONS_REPO: 'https://github.com/AviderMin/OrangeFox_Addons.git'
+  # OrangeFox 实验性 WLAN 分支（当 MANIFEST_BRANCH=16.0 且 ENABLE_WIFI=true 时启用）
+  WIFI_RECOVERY_BRANCH: 'fox_16.0_wifidev'
+  USE_CCACHE: 'true'
+  CCACHE_MAX_SIZE: '2G'
+
+concurrency:
+  group: ofox-${{ github.workflow }}-${{ inputs.DEVICE_NAME || 'default' }}-${{ inputs.MANIFEST_BRANCH || 'default' }}-${{ format('{0}', inputs.ENABLE_WIFI) || 'default' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: 🏗️ 构建 OrangeFox Recovery
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: 🧹 清理构建空间
+        uses: rokibhasansagar/slimhub_actions@v3
+
+      - name: 🧰 安装构建依赖环境
+        env:
+          IN_MANIFEST_BRANCH: ${{ inputs.MANIFEST_BRANCH }}
+          IN_ENABLE_WIFI: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.ENABLE_WIFI) || '' }}
+          IN_DEVICE_TREE: ${{ inputs.DEVICE_TREE }}
+          IN_DEVICE_TREE_BRANCH: ${{ inputs.DEVICE_TREE_BRANCH }}
+          IN_DEVICE_PATH: ${{ inputs.DEVICE_PATH }}
+          IN_DEVICE_NAME: ${{ inputs.DEVICE_NAME }}
+          IN_BUILD_TARGET: ${{ inputs.BUILD_TARGET }}
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            aria2 autoconf automake bc bison build-essential ccache curl expat \
+            flex g++ g++-multilib gawk gcc gcc-multilib git git-lfs gnupg gperf \
+            imagemagick lib32ncurses-dev lib32z1-dev libc6-dev libcap-dev \
+            libexpat1-dev libgmp-dev lz4 liblz4-dev libmpc-dev libmpfr-dev \
+            libncurses-dev libncurses6 libssl-dev libtool libxml2-dev \
+            libxml2-utils lzop patch patchelf pkg-config pngcrush python3 \
+            python-is-python3 rsync schedtool squashfs-tools unzip xsltproc zip \
+            zlib1g-dev zstd zram-tools ca-certificates
+
+          # Azure / 云主机内核不一定预装 zram 模块，失败不阻塞
+          sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" || true
+
+          # Ubuntu 24.04 兼容旧分支（如 fox_12.1）预编译工具所需的 ncurses5/tinfo5 动态库
+          for libdir in /usr/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu; do
+            [ -d "${libdir}" ] || continue
+            if [ -e "${libdir}/libncurses.so.6" ] && [ ! -e "${libdir}/libncurses.so.5" ]; then
+              sudo ln -sf libncurses.so.6 "${libdir}/libncurses.so.5"
+            fi
+            if [ -e "${libdir}/libtinfo.so.6" ] && [ ! -e "${libdir}/libtinfo.so.5" ]; then
+              sudo ln -sf libtinfo.so.6 "${libdir}/libtinfo.so.5"
+            fi
+          done
+
+          # 安装 Google repo 工具
+          sudo curl -fsSL "https://storage.googleapis.com/git-repo-downloads/repo" -o /usr/local/bin/repo
+          sudo chmod 0755 /usr/local/bin/repo
+
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* || true
+
+          # 统一解析有效构建参数（workflow_dispatch 优先，schedule 回退 DEFAULT_*）
+          MANIFEST_BRANCH="${IN_MANIFEST_BRANCH:-${DEFAULT_MANIFEST_BRANCH}}"
+          ENABLE_WIFI="${IN_ENABLE_WIFI:-${DEFAULT_ENABLE_WIFI}}"
+          DEVICE_TREE="${IN_DEVICE_TREE:-${DEFAULT_DEVICE_TREE}}"
+          DEVICE_TREE_BRANCH="${IN_DEVICE_TREE_BRANCH:-${DEFAULT_DEVICE_TREE_BRANCH}}"
+          DEVICE_PATH="${IN_DEVICE_PATH:-${DEFAULT_DEVICE_PATH}}"
+          DEVICE_PATH="${DEVICE_PATH#/}"
+          DEVICE_PATH="${DEVICE_PATH%/}"
+          DEVICE_NAME="${IN_DEVICE_NAME:-${DEFAULT_DEVICE_NAME}}"
+          BUILD_TARGET="${IN_BUILD_TARGET:-${DEFAULT_BUILD_TARGET}}"
+          OF_MAINTAINER="${DEFAULT_OF_MAINTAINER}"
+
+          {
+            echo "MANIFEST_BRANCH=${MANIFEST_BRANCH}"
+            echo "ENABLE_WIFI=${ENABLE_WIFI}"
+            echo "DEVICE_TREE=${DEVICE_TREE}"
+            echo "DEVICE_TREE_BRANCH=${DEVICE_TREE_BRANCH}"
+            echo "DEVICE_PATH=${DEVICE_PATH}"
+            echo "DEVICE_NAME=${DEVICE_NAME}"
+            echo "BUILD_TARGET=${BUILD_TARGET}"
+            echo "OF_MAINTAINER=${OF_MAINTAINER}"
+            echo "CCACHE_DIR=${GITHUB_WORKSPACE}/.ccache"
+          } >> "${GITHUB_ENV}"
+
+          echo "=== Effective Build Parameters ==="
+          echo "MANIFEST_BRANCH=${MANIFEST_BRANCH} ENABLE_WIFI=${ENABLE_WIFI}"
+          echo "DEVICE_TREE=${DEVICE_TREE} (${DEVICE_TREE_BRANCH})"
+          echo "DEVICE_PATH=${DEVICE_PATH} DEVICE_NAME=${DEVICE_NAME} BUILD_TARGET=${BUILD_TARGET}"
+
+      - name: 💾 最大化磁盘可用空间
+        uses: easimon/maximize-build-space@v9
+        with:
+          root-reserve-mb: '3072'
+          swap-size-mb: '1024'
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-haskell: 'true'
+          remove-codeql: 'true'
+
+      - name: 📥 拉取仓库内容
+        uses: actions/checkout@v6
+        with:
+          path: _repo
+
+      - name: ⚙️ 配置 ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ofox-${{ env.MANIFEST_BRANCH }}-${{ env.DEVICE_NAME }}-${{ env.ENABLE_WIFI }}
+          max-size: ${{ env.CCACHE_MAX_SIZE }}
+          create-symlink: false
+
+      - name: ⚡ 启用并配置 ZRAM
+        run: |
+          set -euo pipefail
+          if sudo modprobe zram 2>/dev/null; then
+            if [ -f /etc/default/zramswap ]; then
+              sudo sed -i 's/^#*PERCENT=.*/PERCENT=90/' /etc/default/zramswap
+              sudo sed -i 's/^#*PRIORITY=.*/PRIORITY=1000/' /etc/default/zramswap
+              if ! grep -q '^PERCENT=' /etc/default/zramswap; then
+                echo 'PERCENT=90' | sudo tee -a /etc/default/zramswap >/dev/null
+              fi
+              if ! grep -q '^PRIORITY=' /etc/default/zramswap; then
+                echo 'PRIORITY=1000' | sudo tee -a /etc/default/zramswap >/dev/null
+              fi
+              sudo systemctl restart zramswap || true
+            fi
+
+            if [ -z "$(swapon --show --noheadings | grep zram || true)" ]; then
+              total_kb=$(awk '/MemTotal:/ {print $2}' /proc/meminfo)
+              zram_bytes=$((total_kb * 1024 * 90 / 100))
+              if [ ! -e /dev/zram0 ]; then
+                sudo zramctl --find --size "${zram_bytes}" --algorithm zstd 2>/dev/null \
+                  || sudo zramctl --find --size "${zram_bytes}" --algorithm lz4
+              else
+                echo zstd | sudo tee /sys/block/zram0/comp_algorithm 2>/dev/null \
+                  || echo lz4 | sudo tee /sys/block/zram0/comp_algorithm || true
+                echo "${zram_bytes}" | sudo tee /sys/block/zram0/disksize >/dev/null
+              fi
+              sudo mkswap /dev/zram0
+              sudo swapon -p 1000 /dev/zram0
+            fi
+            zramctl || true
+          else
+            echo "::warning::zram 内核模块不可用，改用 4G 本地 swapfile 兜底"
+            sudo fallocate -l 4G "${GITHUB_WORKSPACE}/.swapfile_ci" \
+              || sudo dd if=/dev/zero of="${GITHUB_WORKSPACE}/.swapfile_ci" bs=1M count=4096 status=none
+            sudo chmod 600 "${GITHUB_WORKSPACE}/.swapfile_ci"
+            sudo mkswap "${GITHUB_WORKSPACE}/.swapfile_ci"
+            sudo swapon -p 50 "${GITHUB_WORKSPACE}/.swapfile_ci"
+          fi
+          swapon --show
+          free -h
+
+      - name: 📜 同步 OrangeFox 源码清单
+        run: |
+          set -euo pipefail
+          FOX_DIR="${GITHUB_WORKSPACE}/OrangeFox/fox_${MANIFEST_BRANCH}"
+          mkdir -p "${GITHUB_WORKSPACE}/OrangeFox"
+          echo "FOX_DIR=${FOX_DIR}" >> "${GITHUB_ENV}"
+
+          git config --global user.name "${GITHUB_ACTOR}"
+          git config --global user.email "${GITHUB_ACTOR_ID}+${GITHUB_ACTOR}@users.noreply.github.com"
+          git config --global color.ui false
+          git lfs install --skip-repo || true
+
+          WIFI_ACTIVE="false"
+          if [ "${ENABLE_WIFI}" = "true" ]; then
+            if [ "${MANIFEST_BRANCH}" = "16.0" ]; then
+              WIFI_ACTIVE="true"
+            else
+              echo "::warning::ENABLE_WIFI=true 仅对 MANIFEST_BRANCH=16.0 生效；当前分支 ${MANIFEST_BRANCH} 将按标准分支构建"
+            fi
+          fi
+          echo "WIFI_ACTIVE=${WIFI_ACTIVE}" >> "${GITHUB_ENV}"
+
+          if [ "${MANIFEST_BRANCH}" = "16.0" ]; then
+            mkdir -p "${FOX_DIR}"
+            cd "${FOX_DIR}"
+            repo init --depth=1 -u https://gitlab.com/OrangeFox/Manifest.git -b fox_16.0
+
+            if [ "${WIFI_ACTIVE}" = "true" ]; then
+              mkdir -p .repo/local_manifests
+              if [ -f "${GITHUB_WORKSPACE}/_repo/fox_16.0_wifi.xml" ]; then
+                cp -f "${GITHUB_WORKSPACE}/_repo/fox_16.0_wifi.xml" .repo/local_manifests/fox_16.0_wifi.xml
+              else
+                cat > .repo/local_manifests/fox_16.0_wifi.xml <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <manifest>
+              <extend-project name="bootable/Recovery" path="bootable/recovery"
+                  revision="refs/heads/${WIFI_RECOVERY_BRANCH}" />
+          </manifest>
+          EOF
+              fi
+              RECOVERY_BRANCH="${WIFI_RECOVERY_BRANCH}"
+            else
+              RECOVERY_BRANCH="fox_16.0"
+            fi
+
+            repo sync --force-sync -c --no-clone-bundle --no-tags -j"$(nproc --all)" \
+              || repo sync --force-sync -c --no-clone-bundle --no-tags -j4
+
+            RECOVERY_COMMIT="$(git -C bootable/recovery rev-parse HEAD)"
+            RECOVERY_COMMIT_SHORT="$(git -C bootable/recovery rev-parse --short HEAD)"
+            FOX_CURRENT_DEV_STR="$(git -C bootable/recovery log -1 --format='%ad (%h)' --date=short)"
+
+            # 释放约 20+ GB 的 .repo 目录前，保留独立的浅克隆 bootable/recovery/.git 供编译版本探测使用
+            rm -rf bootable/recovery
+            git clone --depth=1 -b "${RECOVERY_BRANCH}" https://gitlab.com/OrangeFox/bootable/Recovery.git bootable/recovery
+            if [ "$(git -C bootable/recovery rev-parse HEAD)" != "${RECOVERY_COMMIT}" ]; then
+              git -C bootable/recovery fetch --depth=1 origin "${RECOVERY_COMMIT}" || true
+              git -C bootable/recovery checkout -B "${RECOVERY_BRANCH}" "${RECOVERY_COMMIT}" || true
+            fi
+          else
+            git clone --depth=1 https://gitlab.com/OrangeFox/sync.git -b master "${GITHUB_WORKSPACE}/OrangeFox/sync"
+            cd "${GITHUB_WORKSPACE}/OrangeFox/sync"
+            ./orangefox_sync.sh --branch "${MANIFEST_BRANCH}" --path "${FOX_DIR}"
+            rm -rf "${GITHUB_WORKSPACE}/OrangeFox/sync"
+
+            RECOVERY_BRANCH="fox_${MANIFEST_BRANCH}"
+            if [ -d "${FOX_DIR}/bootable/recovery/.git" ]; then
+              RECOVERY_BRANCH="$(git -C "${FOX_DIR}/bootable/recovery" branch --show-current 2>/dev/null || echo "fox_${MANIFEST_BRANCH}")"
+              RECOVERY_COMMIT_SHORT="$(git -C "${FOX_DIR}/bootable/recovery" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
+              FOX_CURRENT_DEV_STR="$(git -C "${FOX_DIR}/bootable/recovery" log -1 --format='%ad (%h)' --date=short 2>/dev/null || true)"
+            else
+              RECOVERY_COMMIT_SHORT="unknown"
+              FOX_CURRENT_DEV_STR=""
+            fi
+          fi
+
+          # 清理 .repo 元数据以腾出充足磁盘空间给 AOSP out/
+          rm -rf "${FOX_DIR}/.repo"
+          df -h "${FOX_DIR}"
+
+          {
+            echo "RECOVERY_BRANCH=${RECOVERY_BRANCH}"
+            echo "RECOVERY_COMMIT_SHORT=${RECOVERY_COMMIT_SHORT}"
+            echo "FOX_CURRENT_DEV_STR=${FOX_CURRENT_DEV_STR}"
+          } >> "${GITHUB_ENV}"
+
+      - name: 📥 克隆设备树源码
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd "${FOX_DIR}"
+          mkdir -p "$(dirname "${DEVICE_PATH}")"
+          rm -rf "${DEVICE_PATH}"
+
+          norm_url="${DEVICE_TREE%/}"
+          norm_url="${norm_url%.git}"
+          self_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          self_url="${self_url%/}"
+
+          if [ "${norm_url}" = "${self_url}" ] && [ "${DEVICE_TREE_BRANCH}" = "${GITHUB_REF_NAME:-}" ] && [ -d "${GITHUB_WORKSPACE}/_repo" ]; then
+            echo "Reusing checked-out repository for ${DEVICE_PATH} (branch ${DEVICE_TREE_BRANCH})"
+            cp -a "${GITHUB_WORKSPACE}/_repo" "${DEVICE_PATH}"
+          else
+            echo "Cloning ${DEVICE_TREE} (-b ${DEVICE_TREE_BRANCH}) -> ${DEVICE_PATH}"
+            if ! git clone --depth=1 --single-branch -b "${DEVICE_TREE_BRANCH}" "${DEVICE_TREE}" "${DEVICE_PATH}"; then
+              if [ -n "${GITHUB_TOKEN:-}" ] && [[ "${DEVICE_TREE}" == https://github.com/* ]]; then
+                auth_url="${DEVICE_TREE/https:\/\/github.com\//https:\/\/x-access-token:${GITHUB_TOKEN}@github.com\/}"
+                git clone --depth=1 --single-branch -b "${DEVICE_TREE_BRANCH}" "${auth_url}" "${DEVICE_PATH}"
+              else
+                exit 1
+              fi
+            fi
+          fi
+
+          DEVICE_COMMIT="$(git -C "${DEVICE_PATH}" rev-parse HEAD 2>/dev/null || echo 'unknown')"
+          DEVICE_COMMIT_SHORT="$(git -C "${DEVICE_PATH}" rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
+          DEVICE_COMMIT_MSG="$(git -C "${DEVICE_PATH}" log -1 --pretty=%s 2>/dev/null || echo 'N/A')"
+          {
+            echo "DEVICE_COMMIT=${DEVICE_COMMIT}"
+            echo "DEVICE_COMMIT_SHORT=${DEVICE_COMMIT_SHORT}"
+            echo "DEVICE_COMMIT_MSG=${DEVICE_COMMIT_MSG}"
+          } >> "${GITHUB_ENV}"
+
+      - name: 🧩 注入 OrangeFox Addons
+        run: |
+          set -euo pipefail
+          FILES_DST="${FOX_DIR}/vendor/recovery/Files"
+          FOXFILES_DST="${FOX_DIR}/vendor/recovery/FoxFiles"
+          mkdir -p "${FILES_DST}" "${FOXFILES_DST}"
+
+          inject_addons_dir() {
+            local src="$1"
+            [ -d "${src}" ] || return 0
+            if [ -x "${src}/inject.sh" ]; then
+              FOX_DIR="${FOX_DIR}" DEVICE_PATH="${DEVICE_PATH}" "${src}/inject.sh"
+            fi
+            if [ -d "${src}/Files" ]; then
+              cp -rf "${src}/Files/." "${FILES_DST}/"
+            fi
+            if [ -d "${src}/FoxFiles" ]; then
+              cp -rf "${src}/FoxFiles/." "${FOXFILES_DST}/"
+            fi
+            find "${src}" -maxdepth 1 -type f ! -name 'README*' ! -name 'LICENSE*' ! -name '*.md' -exec cp -f {} "${FILES_DST}/" +
+          }
+
+          if [ -n "${ADDONS_REPO:-}" ]; then
+            if git clone --depth=1 "${ADDONS_REPO}" "${GITHUB_WORKSPACE}/_addons"; then
+              inject_addons_dir "${GITHUB_WORKSPACE}/_addons"
+            else
+              echo "::warning::未能拉取 ADDONS_REPO=${ADDONS_REPO}，已跳过远程 Addons"
+            fi
+          fi
+
+          # 兼容当前工作流仓库或目标设备树内置的 addons/ 目录
+          inject_addons_dir "${GITHUB_WORKSPACE}/_repo/addons"
+          inject_addons_dir "${FOX_DIR}/${DEVICE_PATH}/addons"
+
+          echo "=== vendor/recovery/Files ==="
+          ls -la "${FILES_DST}" || true
+          echo "=== vendor/recovery/FoxFiles ==="
+          ls -la "${FOXFILES_DST}" || true
+
+      - name: 🔨 编译 OrangeFox Recovery
+        run: |
+          set -euo pipefail
+          cd "${FOX_DIR}"
+
+          export LC_ALL=C
+          export ALLOW_MISSING_DEPENDENCIES=true
+          export FOX_BUILD_DEVICE="${DEVICE_NAME}"
+          [ -n "${OF_MAINTAINER:-}" ] && export OF_MAINTAINER
+          [ -n "${FOX_CURRENT_DEV_STR:-}" ] && export FOX_CURRENT_DEV_STR
+
+          if [ "${USE_CCACHE}" = "true" ]; then
+            export USE_CCACHE=1
+            export CCACHE_EXEC=/usr/bin/ccache
+            export CCACHE_DIR="${CCACHE_DIR:-${GITHUB_WORKSPACE}/.ccache}"
+            export CCACHE_COMPRESS=1
+            if [ -f build/soong/ui/build/sandbox_linux.go ]; then
+              sed -i 's/return sandboxConfig\.working/return false/g' build/soong/ui/build/sandbox_linux.go
+            fi
+          fi
+
+          # 从设备树自动探测 PRODUCT_NAME（兼容 twrp_xxx / fox_xxx / omni_xxx）
+          PRODUCT_NAME=""
+          if [ -f "${DEVICE_PATH}/AndroidProducts.mk" ]; then
+            for mk in $(grep -Eo '[A-Za-z0-9_./-]+\.mk' "${DEVICE_PATH}/AndroidProducts.mk" | sed 's|^\./||'); do
+              mk_name="$(basename "${mk}")"
+              if [ -f "${DEVICE_PATH}/${mk_name}" ]; then
+                PRODUCT_NAME="$(sed -n 's/^[[:space:]]*PRODUCT_NAME[[:space:]]*:*=[[:space:]]*\([A-Za-z0-9_.-]*\).*/\1/p' "${DEVICE_PATH}/${mk_name}" | head -n 1)"
+                [ -n "${PRODUCT_NAME}" ] && break
+              fi
+            done
+          fi
+
+          CANDIDATES=()
+          [ -n "${PRODUCT_NAME}" ] && CANDIDATES+=("${PRODUCT_NAME}")
+          for prefix in twrp fox omni; do
+            cand="${prefix}_${DEVICE_NAME}"
+            if [ "${cand}" != "${PRODUCT_NAME}" ]; then
+              CANDIDATES+=("${cand}")
+            fi
+          done
+
+          if [ "${MANIFEST_BRANCH}" = "16.0" ]; then
+            SUFFIXES=("bp2a-eng" "trunk_staging-eng" "eng")
+          elif [ "${MANIFEST_BRANCH}" = "14.1" ]; then
+            SUFFIXES=("ap2a-eng" "eng")
+          else
+            SUFFIXES=("eng")
+          fi
+
+          set +e
+          source build/envsetup.sh
+          LUNCH_COMBO=""
+          for prod in "${CANDIDATES[@]}"; do
+            for sfx in "${SUFFIXES[@]}"; do
+              combo="${prod}-${sfx}"
+              echo "Trying lunch ${combo}..."
+              if lunch "${combo}"; then
+                LUNCH_COMBO="${combo}"
+                break 2
+              fi
+            done
+          done
+          set -e
+
+          if [ -z "${LUNCH_COMBO}" ]; then
+            echo "ERROR: Could not find matching lunch combo for ${DEVICE_NAME} (tried: ${CANDIDATES[*]})"
+            exit 1
+          fi
+          echo "Using lunch combo: ${LUNCH_COMBO}"
+          echo "LUNCH_COMBO=${LUNCH_COMBO}" >> "${GITHUB_ENV}"
+
+          if [ "${MANIFEST_BRANCH}" = "16.0" ] || [ "${BUILD_TARGET}" = "vendorboot" ]; then
+            mka "${BUILD_TARGET}image"
+          else
+            mka adbd "${BUILD_TARGET}image"
+          fi
+
+      - name: 📊 查看 ccache 命中统计
+        if: always() && env.USE_CCACHE == 'true'
+        run: ccache -sv || true
+
+      - name: 🏷️ 生成发布元信息
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="${FOX_DIR}/out/target/product/${DEVICE_NAME}"
+          BUILD_DATE="$(TZ=Asia/Shanghai date +%Y%m%d)"
+          BUILD_TIME="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S CST')"
+
+          if [ "${WIFI_ACTIVE}" = "true" ]; then
+            WIFI_SUFFIX="-wifi"
+            WIFI_LABEL="WiFi (${WIFI_RECOVERY_BRANCH})"
+          else
+            WIFI_SUFFIX=""
+            WIFI_LABEL="Standard"
+          fi
+
+          FOX_VERSION=""
+          for art in $(find "${OUT_DIR}" -maxdepth 1 -type f \( -name 'OrangeFox-*.zip' -o -name 'OrangeFox-*.img' \) ! -name '*_lite.zip' | sort); do
+            bname="$(basename "${art}")"
+            ver="$(echo "${bname}" | sed -n 's/^OrangeFox-\([^-]\+\)-.*/\1/p')"
+            if [ -n "${ver}" ]; then
+              FOX_VERSION="${ver}"
+              break
+            fi
+          done
+          [ -n "${FOX_VERSION}" ] || FOX_VERSION="Unofficial"
+
+          BASE_TAG="${DEVICE_NAME}-${MANIFEST_BRANCH}${WIFI_SUFFIX}-${BUILD_DATE}"
+          RELEASE_TAG="${BASE_TAG}"
+          if curl -fsS -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+               "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/git/ref/tags/${BASE_TAG}" >/dev/null 2>&1; then
+            RELEASE_TAG="${BASE_TAG}-${GITHUB_RUN_NUMBER}"
+          fi
+
+          TRIGGER_LABEL="Manual"
+          [ "${GITHUB_EVENT_NAME}" = "schedule" ] && TRIGGER_LABEL="Monthly"
+          RELEASE_TITLE="OrangeFox ${FOX_VERSION} for ${DEVICE_NAME} (fox_${MANIFEST_BRANCH}${WIFI_SUFFIX}) // ${BUILD_DATE} [${TRIGGER_LABEL}]"
+
+          {
+            echo "OUT_DIR=${OUT_DIR}"
+            echo "BUILD_DATE=${BUILD_DATE}"
+            echo "BUILD_TIME=${BUILD_TIME}"
+            echo "FOX_VERSION=${FOX_VERSION}"
+            echo "WIFI_SUFFIX=${WIFI_SUFFIX}"
+            echo "WIFI_LABEL=${WIFI_LABEL}"
+            echo "RELEASE_TAG=${RELEASE_TAG}"
+            echo "RELEASE_TITLE=${RELEASE_TITLE}"
+          } >> "${GITHUB_ENV}"
+
+      - name: 📦 规范化输出文件名
+        run: |
+          set -euo pipefail
+          STAGE_DIR="${GITHUB_WORKSPACE}/release_assets"
+          rm -rf "${STAGE_DIR}"
+          mkdir -p "${STAGE_DIR}"
+
+          if [ ! -d "${OUT_DIR}" ]; then
+            echo "ERROR: Output directory not found: ${OUT_DIR}"
+            exit 1
+          fi
+
+          IMG_SRC="$(find "${OUT_DIR}" -maxdepth 2 -type f -name 'OrangeFox-*.img' | head -n 1 || true)"
+          if [ -z "${IMG_SRC}" ]; then
+            raw_name="${BUILD_TARGET}.img"
+            [ "${BUILD_TARGET}" = "vendorboot" ] && raw_name="vendor_boot.img"
+            [ -f "${OUT_DIR}/${raw_name}" ] && IMG_SRC="${OUT_DIR}/${raw_name}"
+          fi
+
+          ZIP_SRC="$(find "${OUT_DIR}" -maxdepth 2 -type f -name 'OrangeFox-*.zip' ! -name '*_lite.zip' | head -n 1 || true)"
+          [ -n "${ZIP_SRC}" ] || ZIP_SRC="$(find "${OUT_DIR}" -maxdepth 2 -type f -name 'OrangeFox-*.zip' | head -n 1 || true)"
+
+          if [ -z "${IMG_SRC}" ] && [ -z "${ZIP_SRC}" ]; then
+            echo "ERROR: No OrangeFox .img or .zip artifacts found in ${OUT_DIR}"
+            ls -la "${OUT_DIR}"
+            exit 1
+          fi
+
+          STEM="OrangeFox-${FOX_VERSION}-${DEVICE_NAME}-fox_${MANIFEST_BRANCH}${WIFI_SUFFIX}-${BUILD_DATE}"
+          [ -n "${IMG_SRC}" ] && cp -pv "${IMG_SRC}" "${STAGE_DIR}/${STEM}.img"
+          [ -n "${ZIP_SRC}" ] && cp -pv "${ZIP_SRC}" "${STAGE_DIR}/${STEM}.zip"
+
+          (
+            cd "${STAGE_DIR}"
+            sha256sum ./* > SHA256SUMS.txt
+            md5sum ./OrangeFox-* > MD5SUMS.txt
+            ls -lh
+          )
+
+          FLASH_PARTITION="${BUILD_TARGET}"
+          [ "${BUILD_TARGET}" = "vendorboot" ] && FLASH_PARTITION="vendor_boot"
+
+          {
+            echo "## 🦊 OrangeFox Recovery Automated Build"
+            echo ""
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            echo "| **设备代号** | \`${DEVICE_NAME}\` (\`${DEVICE_PATH}\`) |"
+            echo "| **OrangeFox 版本** | \`${FOX_VERSION}\` |"
+            echo "| **源码清单分支** | \`fox_${MANIFEST_BRANCH}\` |"
+            echo "| **Recovery 分支** | \`${RECOVERY_BRANCH}\` (\`${RECOVERY_COMMIT_SHORT}\`) |"
+            echo "| **WiFi 模式** | \`${WIFI_LABEL}\` |"
+            echo "| **构建目标 / Lunch** | \`${BUILD_TARGET}image\` (\`${LUNCH_COMBO}\`) |"
+            echo "| **设备树** | ${DEVICE_TREE} (分支 \`${DEVICE_TREE_BRANCH}\`, 提交 \`${DEVICE_COMMIT_SHORT}\`: ${DEVICE_COMMIT_MSG}) |"
+            echo "| **维护者** | \`${OF_MAINTAINER}\` |"
+            echo "| **构建时间** | ${BUILD_TIME} |"
+            echo ""
+            echo "### 📦 构建产物与校验"
+            echo ""
+            echo "| 文件 | 大小 | SHA-256 |"
+            echo "| --- | --- | --- |"
+            for f in "${STAGE_DIR}"/OrangeFox-*; do
+              [ -f "${f}" ] || continue
+              fn="$(basename "${f}")"
+              sz="$(numfmt --to=iec-i --suffix=B "$(stat -c%s "${f}")" 2>/dev/null || stat -c%s "${f}")"
+              sha="$(sha256sum "${f}" | awk '{print $1}')"
+              echo "| \`${fn}\` | ${sz} | \`${sha}\` |"
+            done
+            echo ""
+            echo "### ⚡ 刷入参考"
+            echo '```bash'
+            echo "# 1. 临时启动镜像（不写入分区，推荐先测）"
+            echo "fastboot boot ${STEM}.img"
+            echo ""
+            echo "# 2. 写入 ${FLASH_PARTITION} 分区（A/B 设备默认写入当前活动槽）"
+            echo "fastboot flash ${FLASH_PARTITION} ${STEM}.img"
+            echo '```'
+            echo "- 已有自定义 Recovery 时，也可直接在 Recovery 内刷入 \`${STEM}.zip\`。"
+          } > /tmp/release_body.md
+
+      - name: 🚀 发布至 GitHub Releases
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: ${{ env.RELEASE_TITLE }}
+          body_path: /tmp/release_body.md
+          prerelease: false
+          files: |
+            ${{ github.workspace }}/release_assets/*
