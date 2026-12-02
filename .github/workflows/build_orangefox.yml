@@ -69,8 +69,6 @@ env:
   DEFAULT_BUILD_TARGET: 'boot'
   DEFAULT_OF_MAINTAINER: 'AviderMin'
 
-  # 可选：自定义 Addons 仓库（留空则跳过远程 Addons；仓库内 addons/ 目录仍会自动生效）
-  ADDONS_REPO: 'https://github.com/AviderMin/OrangeFox_Addons.git'
   # OrangeFox 实验性 WLAN 分支（当 MANIFEST_BRANCH=16.0 且 ENABLE_WIFI=true 时启用）
   WIFI_RECOVERY_BRANCH: 'fox_16.0_wifidev'
   USE_CCACHE: 'true'
@@ -93,6 +91,7 @@ jobs:
         uses: rokibhasansagar/slimhub_actions@v3
 
       - name: 🧰 安装构建依赖环境
+        id: setup_env
         env:
           IN_MANIFEST_BRANCH: ${{ inputs.MANIFEST_BRANCH }}
           IN_ENABLE_WIFI: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.ENABLE_WIFI) || '' }}
@@ -166,7 +165,14 @@ jobs:
           echo "DEVICE_TREE=${DEVICE_TREE} (${DEVICE_TREE_BRANCH})"
           echo "DEVICE_PATH=${DEVICE_PATH} DEVICE_NAME=${DEVICE_NAME} BUILD_TARGET=${BUILD_TARGET}"
 
+          if mountpoint -q /mnt; then
+            echo "has_separate_mnt=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "has_separate_mnt=false" >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: 💾 最大化磁盘可用空间
+        if: steps.setup_env.outputs.has_separate_mnt == 'true'
         uses: easimon/maximize-build-space@v9
         with:
           root-reserve-mb: '3072'
@@ -354,45 +360,6 @@ jobs:
             echo "DEVICE_COMMIT_MSG=${DEVICE_COMMIT_MSG}"
           } >> "${GITHUB_ENV}"
 
-      - name: 🧩 注入 OrangeFox Addons
-        run: |
-          set -euo pipefail
-          FILES_DST="${FOX_DIR}/vendor/recovery/Files"
-          FOXFILES_DST="${FOX_DIR}/vendor/recovery/FoxFiles"
-          mkdir -p "${FILES_DST}" "${FOXFILES_DST}"
-
-          inject_addons_dir() {
-            local src="$1"
-            [ -d "${src}" ] || return 0
-            if [ -x "${src}/inject.sh" ]; then
-              FOX_DIR="${FOX_DIR}" DEVICE_PATH="${DEVICE_PATH}" "${src}/inject.sh"
-            fi
-            if [ -d "${src}/Files" ]; then
-              cp -rf "${src}/Files/." "${FILES_DST}/"
-            fi
-            if [ -d "${src}/FoxFiles" ]; then
-              cp -rf "${src}/FoxFiles/." "${FOXFILES_DST}/"
-            fi
-            find "${src}" -maxdepth 1 -type f ! -name 'README*' ! -name 'LICENSE*' ! -name '*.md' -exec cp -f {} "${FILES_DST}/" +
-          }
-
-          if [ -n "${ADDONS_REPO:-}" ]; then
-            if git clone --depth=1 "${ADDONS_REPO}" "${GITHUB_WORKSPACE}/_addons"; then
-              inject_addons_dir "${GITHUB_WORKSPACE}/_addons"
-            else
-              echo "::warning::未能拉取 ADDONS_REPO=${ADDONS_REPO}，已跳过远程 Addons"
-            fi
-          fi
-
-          # 兼容当前工作流仓库或目标设备树内置的 addons/ 目录
-          inject_addons_dir "${GITHUB_WORKSPACE}/_repo/addons"
-          inject_addons_dir "${FOX_DIR}/${DEVICE_PATH}/addons"
-
-          echo "=== vendor/recovery/Files ==="
-          ls -la "${FILES_DST}" || true
-          echo "=== vendor/recovery/FoxFiles ==="
-          ls -la "${FOXFILES_DST}" || true
-
       - name: 🔨 编译 OrangeFox Recovery
         run: |
           set -euo pipefail
@@ -401,6 +368,8 @@ jobs:
           export LC_ALL=C
           export ALLOW_MISSING_DEPENDENCIES=true
           export FOX_BUILD_DEVICE="${DEVICE_NAME}"
+          export TMPDIR="${GITHUB_WORKSPACE}/.tmp"
+          mkdir -p "${TMPDIR}"
           [ -n "${OF_MAINTAINER:-}" ] && export OF_MAINTAINER
           [ -n "${FOX_CURRENT_DEV_STR:-}" ] && export FOX_CURRENT_DEV_STR
 
@@ -417,10 +386,10 @@ jobs:
           # 从设备树自动探测 PRODUCT_NAME（兼容 twrp_xxx / fox_xxx / omni_xxx）
           PRODUCT_NAME=""
           if [ -f "${DEVICE_PATH}/AndroidProducts.mk" ]; then
-            for mk in $(grep -Eo '[A-Za-z0-9_./-]+\.mk' "${DEVICE_PATH}/AndroidProducts.mk" | sed 's|^\./||'); do
+            for mk in $(grep -Eo '[A-Za-z0-9_./-]+\.mk' "${DEVICE_PATH}/AndroidProducts.mk" | sed 's|^\./||' || true); do
               mk_name="$(basename "${mk}")"
               if [ -f "${DEVICE_PATH}/${mk_name}" ]; then
-                PRODUCT_NAME="$(sed -n 's/^[[:space:]]*PRODUCT_NAME[[:space:]]*:*=[[:space:]]*\([A-Za-z0-9_.-]*\).*/\1/p' "${DEVICE_PATH}/${mk_name}" | head -n 1)"
+                PRODUCT_NAME="$(sed -n 's/^[[:space:]]*PRODUCT_NAME[[:space:]]*:*=[[:space:]]*\([A-Za-z0-9_.-]*\).*/\1/p' "${DEVICE_PATH}/${mk_name}" | head -n 1 || true)"
                 [ -n "${PRODUCT_NAME}" ] && break
               fi
             done
@@ -436,14 +405,14 @@ jobs:
           done
 
           if [ "${MANIFEST_BRANCH}" = "16.0" ]; then
-            SUFFIXES=("bp2a-eng" "trunk_staging-eng" "eng")
+            SUFFIXES=("bp2a-eng" "bp3a-eng" "bp4a-eng" "bp1a-eng" "trunk_staging-eng" "eng")
           elif [ "${MANIFEST_BRANCH}" = "14.1" ]; then
-            SUFFIXES=("ap2a-eng" "eng")
+            SUFFIXES=("ap2a-eng" "ap1a-eng" "eng")
           else
             SUFFIXES=("eng")
           fi
 
-          set +e
+          set +euo pipefail
           source build/envsetup.sh
           LUNCH_COMBO=""
           for prod in "${CANDIDATES[@]}"; do
@@ -465,10 +434,16 @@ jobs:
           echo "Using lunch combo: ${LUNCH_COMBO}"
           echo "LUNCH_COMBO=${LUNCH_COMBO}" >> "${GITHUB_ENV}"
 
-          if [ "${MANIFEST_BRANCH}" = "16.0" ] || [ "${BUILD_TARGET}" = "vendorboot" ]; then
-            mka "${BUILD_TARGET}image"
+          if type -t mka >/dev/null 2>&1; then
+            BUILD_CMD="mka"
           else
-            mka adbd "${BUILD_TARGET}image"
+            BUILD_CMD="m"
+          fi
+
+          if [ "${MANIFEST_BRANCH}" = "16.0" ] || [ "${BUILD_TARGET}" = "vendorboot" ]; then
+            "${BUILD_CMD}" "${BUILD_TARGET}image"
+          else
+            "${BUILD_CMD}" adbd "${BUILD_TARGET}image"
           fi
 
       - name: 📊 查看 ccache 命中统计
@@ -493,14 +468,14 @@ jobs:
           fi
 
           FOX_VERSION=""
-          for art in $(find "${OUT_DIR}" -maxdepth 1 -type f \( -name 'OrangeFox-*.zip' -o -name 'OrangeFox-*.img' \) ! -name '*_lite.zip' | sort); do
+          while IFS= read -r art; do
             bname="$(basename "${art}")"
             ver="$(echo "${bname}" | sed -n 's/^OrangeFox-\([^-]\+\)-.*/\1/p')"
             if [ -n "${ver}" ]; then
               FOX_VERSION="${ver}"
               break
             fi
-          done
+          done < <(find "${OUT_DIR}" -maxdepth 2 -type f \( -name 'OrangeFox-*.zip' -o -name 'OrangeFox-*.img' \) ! -name '*_lite.zip' | sort)
           [ -n "${FOX_VERSION}" ] || FOX_VERSION="Unofficial"
 
           BASE_TAG="${DEVICE_NAME}-${MANIFEST_BRANCH}${WIFI_SUFFIX}-${BUILD_DATE}"
@@ -559,7 +534,7 @@ jobs:
 
           (
             cd "${STAGE_DIR}"
-            sha256sum ./* > SHA256SUMS.txt
+            sha256sum ./OrangeFox-* > SHA256SUMS.txt
             md5sum ./OrangeFox-* > MD5SUMS.txt
             ls -lh
           )
@@ -603,14 +578,14 @@ jobs:
             echo "fastboot flash ${FLASH_PARTITION} ${STEM}.img"
             echo '```'
             echo "- 已有自定义 Recovery 时，也可直接在 Recovery 内刷入 \`${STEM}.zip\`。"
-          } > /tmp/release_body.md
+          } > "${GITHUB_WORKSPACE}/release_body.md"
 
       - name: 🚀 发布至 GitHub Releases
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: ${{ env.RELEASE_TITLE }}
-          body_path: /tmp/release_body.md
+          body_path: ${{ github.workspace }}/release_body.md
           prerelease: false
           files: |
             ${{ github.workspace }}/release_assets/*
