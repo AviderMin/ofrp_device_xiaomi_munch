@@ -12,9 +12,11 @@
 /cust               ext4    /dev/block/bootdevice/by-name/cust                   flags=display="Cust";backup=0
 /cust_image         emmc    /dev/block/bootdevice/by-name/cust                   flags=display="Cust Image";backup=1;flashimg=1
 
+/frp                emmc     /dev/block/bootdevice/by-name/frp                   flags=display="Google Lock(FRP)";wipeingui
+
 # AVB Partition
 /vbmeta             emmc    /dev/block/bootdevice/by-name/vbmeta                 flags=slotselect;display="VBMeta Image";backup=1;flashimg=1
-/vbmeta_system      emmc    /dev/block/bootdevice/by-name/vbmeta_system		     flags=slotselect;display="VBMeta_System Image";backup=1;flashimg=1
+/vbmeta_system      emmc    /dev/block/bootdevice/by-name/vbmeta_system		       flags=slotselect;display="VBMeta_System Image";backup=1;flashimg=1
 
 # Modem Partition
 /modem              emmc    /dev/block/bootdevice/by-name/modem                  flags=slotselect;display="Modem Image";backup=1;flashimg=1
@@ -28,8 +30,8 @@
 /efsg               emmc    /dev/block/bootdevice/by-name/fsg                    flags=backup=1;subpartitionof=/efs1
 
 # Userdata & metadata (encryption parameters are in recovery.fstab)
-/data            auto    /dev/block/bootdevice/by-name/userdata             flags=display="Data";storage;wipeingui;backup=1
-/metadata         ext4    /dev/block/bootdevice/by-name/metadata               flags=display="Metadata";wrappedkey;backup=0;wipeingui
+/data            auto    /dev/block/bootdevice/by-name/userdata                  flags=display="Data";storage;wipeingui;backup=1
+/metadata         ext4    /dev/block/bootdevice/by-name/metadata                 flags=display="Metadata";wrappedkey;backup=0;wipeingui
 /firmware         vfat    /dev/block/bootdevice/by-name/modem                    flags=display="Firmware";mounttodecrypt;slotselect;fsflags="ro,shortname=lower"
 
 # Persistent Firmware & Properties
