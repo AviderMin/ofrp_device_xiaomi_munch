@@ -36,6 +36,8 @@ on early-init
 
 on init
     write /sys/class/backlight/panel0-backlight/brightness 200
+    mkdir /sys/fs/pstore 0750 system log
+    mount pstore pstore /sys/fs/pstore
 
 on property:ro.boot.usbcontroller=*
     setprop sys.usb.controller ${ro.boot.usbcontroller}
